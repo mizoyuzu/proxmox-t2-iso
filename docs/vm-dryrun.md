@@ -369,4 +369,32 @@ qemu-system-x86_64 \
 
    Boot 1 で first-boot 完了を確認し、graceful shutdown 後の Boot 2 で kernel / service / network / Web UI / `pvesm` を確認する。最後に p1/p2 の marker と PARTUUID が前後で同じことを確認する。
 
+## ISO remaster の再現性チェック (独立手順)
+
+`scripts/pack-reproducible-cpio.sh` は archive member を `LC_ALL=C` で整列し、uid/gid を `0:0`、mtime を `SOURCE_DATE_EPOCH`（未指定時は `946684800`）に正規化してから `newc` を作ります。メイン initrd と preseed cpio はこの同じ packer / cpio flags を使います。`--reproducible` により inode / filesystem ID も安定化し、ファイル mode・symlink・special-file type は変更しません。
+
+小さな独立 fixture を2つの別ディレクトリから梱包して SHA-256 と展開後の mode / symlink / content を確認するコマンド:
+
+```sh
+umask 0022
+SOURCE_DATE_EPOCH=946684800 scripts/check-cpio-reproducible.sh
+```
+
+Debian ISO と同じ kernel deb 入力で **ISO 全体**も比較するときは、各ビルドを別の空の working directory で実行します（remaster はそのディレクトリに `iso-work/` を作ります）。`REPO`, `DEBIAN_ISO`, `KERNEL_DEB_DIR` は実際の絶対パスに置き換えてください。
+
+```sh
+umask 0022
+export SOURCE_DATE_EPOCH=946684800
+REPO=/path/to/proxmox-t2-iso
+DEBIAN_ISO=/path/to/debian-13.iso
+KERNEL_DEB_DIR=/path/to/kernel-debs
+mkdir -p /tmp/remaster-repro-a /tmp/remaster-repro-b
+(cd /tmp/remaster-repro-a && DEBIAN_ISO="$DEBIAN_ISO" KERNEL_DEB_DIR="$KERNEL_DEB_DIR" "$REPO/scripts/remaster-iso.sh" /tmp/remaster-repro-a/remastered.iso)
+(cd /tmp/remaster-repro-b && DEBIAN_ISO="$DEBIAN_ISO" KERNEL_DEB_DIR="$KERNEL_DEB_DIR" "$REPO/scripts/remaster-iso.sh" /tmp/remaster-repro-b/remastered.iso)
+sha256sum /tmp/remaster-repro-a/remastered.iso /tmp/remaster-repro-b/remastered.iso
+cmp -s /tmp/remaster-repro-a/remastered.iso /tmp/remaster-repro-b/remastered.iso && echo 'PASS: ISO bytes match'
+```
+
+The fixture check verifies deterministic cpio bytes without downloading inputs or building an ISO. ISO-level reproducibility must be established by the two-build comparison above; a matching cpio result alone does not prove that xorriso emits byte-identical complete ISO files.
+
 **保存するスクリーンショット**: (a) GRUB menu (stock default と auto/manual の識別が読める状態)、(b) partman の全 partition summary (p1/p2 と新規領域が同時に見える状態)、(c) 新 ESP、`/boot`、root、swap、LVM PV の詳細/mountpoint 画面、(d) 「Write the changes to disks?」確認画面と直前の layout、(e) late_command 後の installer completion。root password、SSH password、秘密情報が画面や端末に写らないようにし、パスワード入力画面は撮影しない。スクリーンショットとログには ISO SHA-256、commit、VM disk layout、実施日を添えて evidence として保管する。

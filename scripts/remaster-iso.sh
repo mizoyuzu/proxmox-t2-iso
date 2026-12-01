@@ -15,6 +15,12 @@ WORK="$(pwd)/iso-work"
 TREE="$WORK/tree"
 INITRD_DIR="$WORK/initrd"
 INITRD_VERIFY_DIR="$WORK/initrd-verify"
+CPIO_SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-946684800}"
+
+if [[ ! "$CPIO_SOURCE_DATE_EPOCH" =~ ^[0-9]+$ ]]; then
+  echo "ERROR: SOURCE_DATE_EPOCH must be a non-negative integer: $CPIO_SOURCE_DATE_EPOCH" >&2
+  exit 1
+fi
 
 if ! command -v fakeroot >/dev/null 2>&1; then
   echo "ERROR: fakeroot is required to extract and repack the installer initrd as a non-root user" >&2
@@ -56,6 +62,7 @@ if [[ ! -f "$ROOT/preseed-manual.cfg" ]]; then
 fi
 for required_file in \
   scripts/select-kernel-deb.sh \
+  scripts/pack-reproducible-cpio.sh \
   scripts/installer-modules.txt \
   scripts/stage-installer-modules.sh \
   scripts/t2-target-setup.sh; do
@@ -105,7 +112,10 @@ if [[ "${SSH_AUTHORIZED_KEYS_FILE+x}" == x && -z "$SSH_AUTHORIZED_KEYS_FILE" ]];
   exit 1
 fi
 
-KERNEL_DEB="$("$ROOT/scripts/select-kernel-deb.sh" "$KERNEL_DEB_DIR")"
+if ! KERNEL_DEB="$("$ROOT/scripts/select-kernel-deb.sh" "$KERNEL_DEB_DIR")"; then
+  echo "ERROR: remaster preflight requires exactly one usable PVE T2 kernel image deb; no target setup or ISO packing was started." >&2
+  exit 1
+fi
 KERNEL_DEB_PACKAGE="$(dpkg-deb -f "$KERNEL_DEB" Package)"
 echo "installer kernel package: $KERNEL_DEB_PACKAGE ($(basename "$KERNEL_DEB"))"
 
@@ -161,13 +171,14 @@ cp -- "$KVMLINUZ" "$TREE/install.amd/vmlinuz"
 # fakeroot supplies the root/device-node metadata cpio needs without requiring
 # privileges from the Actions runner. Extraction and repacking share one
 # fakeroot metadata session so cpio's fake device nodes retain their types.
-fakeroot -- bash -c '
+SOURCE_DATE_EPOCH="$CPIO_SOURCE_DATE_EPOCH" fakeroot -- bash -c '
 set -euo pipefail
 initrd_dir="$1"
 initrd_gz="$2"
 kver="$4"
 kernel_extract="$5"
 stage_script="$6"
+pack_script="$7"
 
 cd "$initrd_dir"
 gzip -dc "$initrd_gz" | cpio -idm --quiet
@@ -177,8 +188,8 @@ rm -f -- preseed.cfg preseed-manual.cfg
 # brcm firmware is post-install payload only, never part of the installer initrd.
 rm -rf -- lib/firmware/brcm
 
-find . -print0 | cpio --null -o -H newc --quiet | gzip -9 > "$initrd_gz"
-' bash "$INITRD_DIR" "$TREE/install.amd/initrd.gz" "$MODULES_DIR" "$KVER_FULL" "$KEX" "$ROOT/scripts/stage-installer-modules.sh"
+"$pack_script" "$initrd_dir" | gzip -n -9 > "$initrd_gz"
+' bash "$INITRD_DIR" "$TREE/install.amd/initrd.gz" "$MODULES_DIR" "$KVER_FULL" "$KEX" "$ROOT/scripts/stage-installer-modules.sh" "$ROOT/scripts/pack-reproducible-cpio.sh"
 
 INITRD_MAX_BYTES="${T2_INITRD_MAX_BYTES:-209715200}"
 [[ "$INITRD_MAX_BYTES" =~ ^[0-9]+$ ]] || { echo "ERROR: invalid T2_INITRD_MAX_BYTES: $INITRD_MAX_BYTES" >&2; exit 1; }
@@ -208,7 +219,8 @@ PRESEED_STAGE="$(mktemp -d "$WORK/preseed-stage.XXXXXX")"
 PRESEED_VERIFY_DIR="$(mktemp -d "$WORK/preseed-verify.XXXXXX")"
 cp -- "$ROOT/preseed.cfg" "$PRESEED_STAGE/preseed.cfg"
 cp -- "$ROOT/preseed-manual.cfg" "$PRESEED_STAGE/preseed-manual.cfg"
-(cd "$PRESEED_STAGE" && printf '%s\n' preseed.cfg preseed-manual.cfg | cpio -o -H newc --owner=0:0 --quiet) > "$TREE/install.amd/preseed-initrd.cpio"
+SOURCE_DATE_EPOCH="$CPIO_SOURCE_DATE_EPOCH" "$ROOT/scripts/pack-reproducible-cpio.sh" \
+  "$PRESEED_STAGE" preseed.cfg preseed-manual.cfg > "$TREE/install.amd/preseed-initrd.cpio"
 chmod 0644 "$TREE/install.amd/preseed-initrd.cpio"
 
 PRESEED_MEMBERS="$(cpio -it < "$TREE/install.amd/preseed-initrd.cpio")"
@@ -563,7 +575,7 @@ fi
 
 # --- 6. md5sum 再生成 + ISO 再構築 (インプレース方式) ---
 # Keep original El Torito BIOS/EFI boot images and /.disk/id from the source.
-(cd "$TREE" && find . -type f ! -path './md5sum.txt' -print0 | sort -z | xargs -0 -r md5sum > md5sum.txt)
+(cd "$TREE" && find . -type f ! -path './md5sum.txt' -print0 | LC_ALL=C sort -z | xargs -0 -r md5sum > md5sum.txt)
 if [[ "$(realpath -m "$OUT_ISO")" == "$(realpath -e "$DEBIAN_ISO")" ]]; then
   echo "ERROR: output ISO must not overwrite the Debian source ISO" >&2
   exit 1
