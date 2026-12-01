@@ -266,30 +266,66 @@ for initrd in "${initrd_files[@]}"; do
   esac
 done
 
-members_file="$work/cpio-members.txt"
-: > "$members_file"
+main_initrd="$tree/install.amd/initrd.gz"
+preseed_archive="$tree/install.amd/preseed-initrd.cpio"
+combined_initrd="$tree/install.amd/initrd-t2"
+[[ -f "$main_initrd" ]] || fail 'ISO is missing /install.amd/initrd.gz'
+[[ -f "$preseed_archive" ]] || fail 'ISO is missing /install.amd/preseed-initrd.cpio'
+[[ -f "$combined_initrd" ]] || fail 'ISO is missing /install.amd/initrd-t2'
+
+main_members="$work/required-members-initrd.gz.txt"
+preseed_members="$work/required-members-preseed-initrd.cpio.txt"
 archive_count=0
 for archive in "${initrd_files[@]}"; do
-  case "$(basename -- "$archive")" in
+  archive_name=$(basename -- "$archive")
+  case "$archive_name" in
     *.cpio)
-      if ! cpio -it --quiet < "$archive" >> "$members_file" 2>"$work/cpio.log"; then
+      member_list="$work/members-${archive_name}.txt"
+      if ! cpio -it --quiet < "$archive" > "$member_list" 2>"$work/cpio.log"; then
         cat "$work/cpio.log" >&2
         fail "cpio could not list ${archive#"$tree"}"
       fi
+      if [[ "$archive" == "$preseed_archive" ]]; then
+        cp -- "$member_list" "$preseed_members"
+      fi
+      printf 'PASS: listed %s members from %s\n' "$(wc -l < "$member_list")" "${archive#"$tree"}"
       archive_count=$((archive_count + 1))
       ;;
     *.gz)
-      if ! gzip -dc -- "$archive" | cpio -it --quiet >> "$members_file" 2>"$work/cpio.log"; then
+      member_list="$work/members-${archive_name}.txt"
+      if ! gzip -t -- "$archive"; then
+        fail "gzip validation failed for ${archive#"$tree"}"
+      fi
+      if ! gzip -dc -- "$archive" | cpio -it --quiet > "$member_list" 2>"$work/cpio.log"; then
         cat "$work/cpio.log" >&2
         fail "could not list compressed cpio archive ${archive#"$tree"}"
       fi
+      if [[ "$archive" == "$main_initrd" ]]; then
+        cp -- "$member_list" "$main_members"
+      fi
+      printf 'PASS: listed %s members from %s\n' "$(wc -l < "$member_list")" "${archive#"$tree"}"
+      archive_count=$((archive_count + 1))
+      ;;
+    initrd-t2)
+      # This file is the preseed cpio followed byte-for-byte by initrd.gz.
+      # Validate both components independently instead of merging their names.
+      preseed_size=$(stat -c '%s' -- "$preseed_archive")
+      combined_size=$(stat -c '%s' -- "$archive")
+      ((combined_size > preseed_size)) || fail '/install.amd/initrd-t2 is truncated before its gzip initrd'
+      if ! cmp -n "$preseed_size" -- "$preseed_archive" "$archive" ||
+        ! tail -c "+$((preseed_size + 1))" -- "$archive" | cmp -s -- "$main_initrd" -; then
+        fail '/install.amd/initrd-t2 is not preseed-initrd.cpio followed by initrd.gz'
+      fi
+      printf 'PASS: verified /install.amd/initrd-t2 as the two separate archive payloads.\n'
       archive_count=$((archive_count + 1))
       ;;
     initrd*)
-      # A combined T2 initrd may be an uncompressed preseed cpio followed by
-      # the gzip initrd. List its leading archive but tolerate the compressed
-      # tail; the standalone .gz payload is checked above as well.
-      cpio -it --quiet < "$archive" >> "$members_file" 2>/dev/null || true
+      member_list="$work/members-${archive_name}.txt"
+      if ! cpio -it --quiet < "$archive" > "$member_list" 2>"$work/cpio.log"; then
+        cat "$work/cpio.log" >&2
+        fail "cpio could not list raw archive ${archive#"$tree"}"
+      fi
+      printf 'PASS: listed %s members from %s\n' "$(wc -l < "$member_list")" "${archive#"$tree"}"
       archive_count=$((archive_count + 1))
       ;;
     *)
@@ -300,14 +336,39 @@ done
 ((archive_count > 0)) || fail 'no raw newc or gzip-compressed cpio initrd could be listed'
 
 member_exists() {
-  local expression=$1
-  grep -Eq "$expression" "$members_file"
+  local member_list=$1 expression=$2
+  grep -Eq -- "$expression" "$member_list"
 }
-member_exists '(^|/)t2bce_core\.ko(\.[^/]+)?$' || fail 'initrd cpio members do not include t2bce_core.ko'
-member_exists '(^|/)modules\.dep$' || fail 'initrd cpio members do not include modules.dep'
-member_exists '(^|/)preseed\.cfg$' || fail 'initrd cpio members do not include preseed.cfg'
-member_exists '(^|/)preseed-manual\.cfg$' || fail 'initrd cpio members do not include preseed-manual.cfg'
-printf 'PASS: initrd cpio contains t2bce_core.ko, modules.dep, and both preseed files.\n'
+member_exists "$main_members" '(^|/)t2bce_core\.ko(\.[^/]+)?$' ||
+  fail '/install.amd/initrd.gz does not contain t2bce_core.ko'
+member_exists "$main_members" '(^|/)modules\.dep$' ||
+  fail '/install.amd/initrd.gz does not contain modules.dep'
+member_exists "$preseed_members" '(^|/)preseed\.cfg$' ||
+  fail '/install.amd/preseed-initrd.cpio does not contain preseed.cfg'
+member_exists "$preseed_members" '(^|/)preseed-manual\.cfg$' ||
+  fail '/install.amd/preseed-initrd.cpio does not contain preseed-manual.cfg'
+
+extract_preseed() {
+  local member=$1 output=$2
+  if ! cpio -i --to-stdout --quiet "$member" < "$preseed_archive" > "$output" 2>"$work/cpio.log"; then
+    cat "$work/cpio.log" >&2
+    fail "could not extract $member from /install.amd/preseed-initrd.cpio"
+  fi
+  [[ -s "$output" ]] || fail "preseed member $member is empty"
+  grep -Fq 'd-i localechooser/languagelist select ja' "$output" ||
+    fail "preseed member $member does not select Japanese in localechooser"
+  grep -Fq 'd-i debian-installer/language string ja' "$output" ||
+    fail "preseed member $member does not select Japanese in debian-installer"
+}
+
+preseed_member=$(grep -E '(^|/)preseed\.cfg$' "$preseed_members")
+manual_preseed_member=$(grep -E '(^|/)preseed-manual\.cfg$' "$preseed_members")
+[[ "$preseed_member" != *$'\n'* ]] || fail 'preseed archive contains duplicate preseed.cfg entries'
+[[ "$manual_preseed_member" != *$'\n'* ]] || fail 'preseed archive contains duplicate preseed-manual.cfg entries'
+extract_preseed "$preseed_member" "$work/preseed.cfg"
+extract_preseed "$manual_preseed_member" "$work/preseed-manual.cfg"
+printf 'PASS: preseed archive contains both non-empty Japanese preseed configurations.\n'
+printf 'PASS: initrd.gz contains t2bce_core.ko and modules.dep in its own archive.\n'
 
 deb_dir="$tree/t2/debs"
 [[ -d "$deb_dir" ]] || fail 'ISO is missing /t2/debs/'
