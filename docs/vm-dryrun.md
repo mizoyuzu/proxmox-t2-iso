@@ -112,7 +112,7 @@ boot
 
 シリアルコンソールでは Debian Installer が言語候補を display level 0 に絞るため、通常の候補は C/英語だけです。preseed は `localechooser/languagelist=ja` を質問に直接設定するので、`debian-installer/language=ja` だけでは不足するシリアルを含め、どのコンソールでも言語質問をスキップします。CI8 の最終ビルドと VM ドライラン結果は、この文書末尾の [CI8 最終検証結果](#ci8-最終検証結果-2026-11-21)を参照してください。
 
-インストーラでは root パスワードを対話入力します。パスワードは記録・共有せず、preseed に追加しません。自動エントリでインストールを完了した後は、インストール済み OS を初回起動する前に VM を poweroff してください。QEMU モニタで `system_powerdown` を実行するか、インストーラの電源オフ操作を使います。first-boot のネットワーク処理を走らせず、インストール直後の状態をオフラインで確認します。
+インストーラでは root パスワードを対話入力します。パスワードは記録・共有せず、preseed に追加しません。インストール後は root password SSH を許可します。これは個人用セットアップで受け入れるリスクであり、信頼できるローカル LAN からのみ接続し、SSH をインターネットへ公開したり router の port forwarding を設定したりしないでください。任意の root 公開鍵も追加できますが、現在の設定では password authentication も有効なままです。自動エントリでインストールを完了した後は、インストール済み OS を初回起動する前に VM を poweroff してください。QEMU モニタで `system_powerdown` を実行するか、インストーラの電源オフ操作を使います。first-boot のネットワーク処理を走らせず、インストール直後の状態をオフラインで確認します。
 
 ## 4. オフライン検証
 
@@ -307,7 +307,10 @@ GRUB では通常の stock `Install` を既定のままにし、自動項目の 
 # Boot 1: first-boot-proxmox の完了と awaiting-reboot status を SSH 経由で確認。
 tests/vm/pve-t2-auto.sh boot1 --workdir "$WORKDIR" --accel kvm
 
-# Boot 1 の guest を停止した後の Boot 2: kernel / T2BCE / ZFS / PVE services /
+# Boot 1 の QEMU を graceful stop してから Boot 2 を開始する。
+tests/vm/pve-t2-auto.sh stop --workdir "$WORKDIR"
+
+# Boot 1 の guest 停止後の Boot 2: kernel / T2BCE / ZFS / PVE services /
 # vmbr0 / SSH / Web UI / pvesm を確認。
 tests/vm/pve-t2-auto.sh boot2 --workdir "$WORKDIR" --accel kvm
 
@@ -315,7 +318,7 @@ tests/vm/pve-t2-auto.sh boot2 --workdir "$WORKDIR" --accel kvm
 tests/vm/pve-t2-auto.sh stop --workdir "$WORKDIR"
 ```
 
-`boot1` と `boot2` は GTK の QEMU window を起動し、host の `127.0.0.1:22222` と `:28006` に SSH/Web UI を forward します。別用途でポートが使われている場合は `--ssh-port` / `--web-port` を変更してください。SSH password は端末の prompt にのみ入力し、スクリプト・環境変数・ログへ保存しません。Boot 2 のスクリプトは guest 内で `uname -r`、`lsmod` (`t2bce_core` / `t2bce_vhci`)、`modinfo zfs`、`ssh` / PVE services、`vmbr0` の global IPv4、HTTPS/8006、`pvesm status` の `local-lvm` active を検査します。加えて host 側から forward された Web UI に接続します。
+`boot1` と `boot2` は GTK の QEMU window を起動し、host の `127.0.0.1:22222` と `:28006` に SSH/Web UI を forward します。別用途でポートが使われている場合は `--ssh-port` / `--web-port` を変更してください。SSH password は端末の prompt にのみ入力し、スクリプト・環境変数・ログへ保存しません。Boot 1 は `TimeoutStartSec=3600` と揃えた最大 60 分待ち、oneshot service が `active` となり completion marker が存在することを両方確認します。Boot 2 のスクリプトは guest 内で `uname -r`、`lsmod` (`t2bce_core` / `t2bce_vhci`)、`modinfo zfs`、`ssh` / PVE services、`vmbr0` の global IPv4、HTTPS/8006、`pvesm status` の `local-lvm` active を検査します。加えて host 側から forward された Web UI に接続します。
 
 自動項目の完了後、作成済み raw image を読み取り専用で調べ、p1/p2 の marker が残り、既存 PARTUUID が変化していないことも記録してください。harness が失敗した場合は VM の GTK console、first-boot log、`pve-management-ready.service` の journal を確認します。T2 hardware がない VM では一部の Apple 固有モジュールのロード可否が実機と異なる場合があり、その差分を記録して、VM の成功を実機動作の証明とは扱わないでください。
 

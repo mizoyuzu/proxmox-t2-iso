@@ -76,8 +76,8 @@ GitHub Actions の `build-iso` は `FIRMWARE_DIR` 未設定で実行され、フ
 
 ## SSH とネットワーク
 
-- SSH ログインは、インストーラの対話画面で設定する root パスワードを基本経路とします。作成するユーザーは root のみです。SSH はインストール直後から有効にする設計です。
-- 鍵ログインを選ぶ場合に限り `SSH_AUTHORIZED_KEYS_FILE` を指定します。秘密鍵は ISO に入れず、パスワードも文書・preseed に記載しません。
+- SSH ログインは、インストーラの対話画面で設定する root パスワードを基本経路とします。作成するユーザーは root のみで、SSH はインストール直後から有効です。**root password authentication を許可することは、この個人用セットアップで受け入れるリスクです。信頼できるローカル LAN からのみ接続し、インターネットへ公開したり router の port forwarding を設定したりしないでください。**
+- root の SSH 公開鍵を追加する場合は `SSH_AUTHORIZED_KEYS_FILE` を指定します。これは現在の設定では password authentication に加えて鍵を許可するもので、パスワード認証を無効化はしません。秘密鍵は ISO に入れず、パスワードも文書・preseed に記載しません。
 - インストーラのネットワークは USB/Thunderbolt 有線 Ethernet アダプタを前提とします。Wi-Fi SSID/認証情報を preseed しません。
 - USB Ethernet 用の `r8152` を含めます。ISO リマスターは `scripts/installer-modules.txt` から `modprobe --show-depends` で依存を解決し、必要な modules だけを installer initrd に入れて `depmod` します。カーネル全体の module tree はコピーしません。
 - 初回起動時は IPv4 default route の device と source address から、有線 uplink を特定します。carrier の列挙順には依存せず、T2 内部 NCM 仮想 NIC も除外します。使える有線 default route がなければ first-boot は失敗を記録します。

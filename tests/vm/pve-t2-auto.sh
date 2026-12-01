@@ -226,17 +226,45 @@ if [[ "$mode" == boot1 ]]; then
   ssh "${ssh_opts[@]}" root@127.0.0.1 'bash -s -- boot1' <<'GUEST'
 set -Eeuo pipefail
 [[ "$1" == boot1 ]]
-echo 'Waiting for first-boot-proxmox.service to finish (up to 30 minutes)...'
-for attempt in {1..180}; do
+echo 'Waiting for first-boot-proxmox.service to finish (up to 60 minutes, matching TimeoutStartSec)...'
+completed=0
+for ((attempt = 0; attempt <= 360; attempt++)); do
   state=$(systemctl show --property=ActiveState --value first-boot-proxmox.service 2>/dev/null || true)
-  [[ "$state" != activating && "$state" != deactivating ]] && break
+  case "$state" in
+    failed)
+      journalctl -u first-boot-proxmox.service --no-pager -n 100
+      exit 1
+      ;;
+    active)
+      if test -f /var/lib/first-boot-proxmox.done; then
+        completed=1
+        break
+      fi
+      journalctl -u first-boot-proxmox.service --no-pager -n 100
+      echo 'FAIL: first-boot service is active without its completion marker.' >&2
+      exit 1
+      ;;
+    inactive)
+      # The unit can still be inactive before systemd begins its first start.
+      # Once it has a start timestamp, inactivity is an unexpected terminal state.
+      started=$(systemctl show --property=ExecMainStartTimestampMonotonic --value first-boot-proxmox.service 2>/dev/null || true)
+      if [[ "$started" =~ ^[0-9]+$ ]] && (( started > 0 )); then
+        journalctl -u first-boot-proxmox.service --no-pager -n 100
+        echo 'FAIL: first-boot service returned to inactive after starting.' >&2
+        exit 1
+      fi
+      ;;
+  esac
+  if (( attempt == 360 )); then
+    break
+  fi
   sleep 10
 done
-systemctl is-failed --quiet first-boot-proxmox.service && {
+if (( ! completed )); then
   journalctl -u first-boot-proxmox.service --no-pager -n 100
+  echo "FAIL: first-boot service did not reach active with its marker within 3600 seconds (last state: ${state:-unknown})." >&2
   exit 1
-}
-test -f /var/lib/first-boot-proxmox.done
+fi
 cat /var/lib/first-boot-proxmox.status
 grep -Eq '^awaiting-reboot[[:space:]]+' /var/lib/first-boot-proxmox.status
 echo 'PASS: first-boot completed and requested the management-readiness reboot.'
