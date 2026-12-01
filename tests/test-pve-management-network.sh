@@ -67,7 +67,10 @@ new_root routed
 output=$(run_configure "$TEST_ROOT/routed" enp2s0 192.0.2.25)
 [[ $output == 'enp2s0 192.0.2.25' ]]
 grep -Fxq 'iface enp2s0 inet manual' "$TEST_ROOT/routed/etc/network/interfaces"
-! grep -Eq '^iface enp2s0 inet dhcp' "$TEST_ROOT/routed/etc/network/interfaces"
+if grep -Eq '^iface enp2s0 inet dhcp' "$TEST_ROOT/routed/etc/network/interfaces"; then
+  printf 'FAIL: selected uplink still has a DHCP stanza outside vmbr0.\n' >&2
+  exit 1
+fi
 grep -Fxq 'iface enp1s0 inet dhcp' "$TEST_ROOT/routed/etc/network/interfaces"
 grep -Fxq 'iface eth9 inet manual' "$TEST_ROOT/routed/etc/network/interfaces"
 grep -Fxq '    bridge-ports enp2s0' "$TEST_ROOT/routed/etc/network/interfaces"
@@ -88,7 +91,10 @@ output=$(run_configure "$TEST_ROOT/routed" vmbr0 192.0.2.99)
 env PATH="$BIN:$PATH" PVE_MANAGEMENT_TEST_ROOT="$TEST_ROOT/routed" PVE_TEST_ROUTE_IP=192.0.2.99 \
   PVE_IP_BIN="$BIN/ip" "$ROOT/scripts/sync-pve-mbp-hosts.sh" >/dev/null
 grep -Fxq '192.0.2.99 pve-mbp.local pve-mbp' "$TEST_ROOT/routed/etc/hosts"
-! grep -q '^192\.0\.2\.10 .*pve-mbp' "$TEST_ROOT/routed/etc/hosts"
+if grep -q '^192\.0\.2\.10 .*pve-mbp' "$TEST_ROOT/routed/etc/hosts"; then
+  printf 'FAIL: stale management address remains in /etc/hosts.\n' >&2
+  exit 1
+fi
 cp "$TEST_ROOT/routed/etc/hosts" "$TEST_ROOT/routed/hosts.before-timeout"
 env PATH="$BIN:$PATH" PVE_MANAGEMENT_TEST_ROOT="$TEST_ROOT/routed" PVE_TEST_NO_VM_ADDR=1 PVE_HOST_SYNC_WAIT_SECONDS=0 PVE_HOST_SYNC_POLL_SECONDS=1 \
   PVE_IP_BIN="$BIN/ip" "$ROOT/scripts/sync-pve-mbp-hosts.sh" >/dev/null 2>&1
@@ -136,10 +142,34 @@ mkdir -p "$TEST_ROOT/routed/var/lib" "$TEST_ROOT/routed/proc/sys/kernel/random"
 printf 'old-boot\n' > "$TEST_ROOT/routed/var/lib/first-boot-proxmox.staged-boot-id"
 printf 'awaiting-reboot old-boot\n' > "$TEST_ROOT/routed/var/lib/first-boot-proxmox.status"
 printf 'new-boot\n' > "$TEST_ROOT/routed/proc/sys/kernel/random/boot_id"
-printf '#!/usr/bin/env bash\n[[ $1 == is-active && $2 == --quiet ]] && exit 0\nexit 2\n' > "$BIN/systemctl"
-printf '#!/usr/bin/env bash\nprintf "Name Type Status Total Used Available\\nlocal-lvm lvmthin active 100 1 99\\n"\n' > "$BIN/pvesm"
-printf '#!/usr/bin/env bash\n[[ " $* " == *" https://127.0.0.1:8006/ "* ]] && [[ " $* " == *" --insecure "* ]]\n' > "$BIN/curl"
-printf '#!/usr/bin/env bash\nprintf "192.0.2.99 STREAM pve-mbp\\n"\n' > "$BIN/getent"
+cat > "$BIN/systemctl" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'systemctl %s\n' "$*" >> "$PVE_MANAGEMENT_TEST_ROOT/readiness.calls"
+[[ ${1:-} == is-active && ${2:-} == --quiet ]] || exit 2
+[[ ${PVE_TEST_SYSTEMCTL_FAIL:-} != "${3:-}" ]]
+EOF
+cat > "$BIN/pvesm" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'pvesm %s\n' "$*" >> "$PVE_MANAGEMENT_TEST_ROOT/readiness.calls"
+[[ ${PVE_TEST_PVESM_FAIL:-0} != 1 ]] || exit 1
+printf 'Name Type Status Total Used Available\nlocal-lvm lvmthin active 100 1 99\n'
+EOF
+cat > "$BIN/curl" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'curl %s\n' "$*" >> "$PVE_MANAGEMENT_TEST_ROOT/readiness.calls"
+[[ " $* " == *" https://127.0.0.1:8006/ "* && " $* " == *" --insecure "* ]] || exit 2
+[[ ${PVE_TEST_CURL_FAIL:-0} != 1 ]]
+EOF
+cat > "$BIN/getent" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'getent %s\n' "$*" >> "$PVE_MANAGEMENT_TEST_ROOT/readiness.calls"
+[[ ${PVE_TEST_GETENT_FAIL:-0} != 1 ]] || exit 1
+printf '192.0.2.99 STREAM pve-mbp\n'
+EOF
 printf '#!/usr/bin/env bash\n[[ $1 == -r ]] || exit 2\nprintf "%%s\\n" "${PVE_TEST_KERNEL:-7.0.14-30-pve-t2}"\n' > "$BIN/uname"
 cat > "$BIN/lsmod" <<'EOF'
 #!/usr/bin/env bash
@@ -152,11 +182,21 @@ cat > "$BIN/modinfo" <<'EOF'
 [[ ${1:-} == zfs && ${PVE_TEST_NO_ZFS:-0} != 1 ]]
 EOF
 chmod 0755 "$BIN/systemctl" "$BIN/pvesm" "$BIN/curl" "$BIN/getent" "$BIN/uname" "$BIN/lsmod" "$BIN/modinfo"
+: > "$TEST_ROOT/routed/readiness.calls"
 env PATH="$BIN:$PATH" PVE_MANAGEMENT_TEST_ROOT="$TEST_ROOT/routed" PVE_IP_BIN="$BIN/ip" \
   PVE_SYSTEMCTL_BIN="$BIN/systemctl" PVE_STORAGE_BIN="$BIN/pvesm" PVE_CURL_BIN="$BIN/curl" PVE_GETENT_BIN="$BIN/getent" \
   PVE_UNAME_BIN="$BIN/uname" PVE_LSMOD_BIN="$BIN/lsmod" PVE_MODINFO_BIN="$BIN/modinfo" \
   PVE_TEST_ROUTE_DEV=vmbr0 PVE_TEST_ROUTE_IP=192.0.2.99 "$ROOT/scripts/verify-pve-management-ready.sh" >/dev/null
 grep -Fxq 'ready new-boot 192.0.2.99' "$TEST_ROOT/routed/var/lib/first-boot-proxmox.status"
+for gate in 'systemctl is-active --quiet ssh' 'systemctl is-active --quiet pve-cluster' \
+  'systemctl is-active --quiet pvedaemon' 'systemctl is-active --quiet pveproxy' \
+  'systemctl is-active --quiet pvestatd' 'pvesm status' 'getent ahostsv4 pve-mbp' \
+  'curl --silent --show-error --insecure --fail'; do
+  if ! grep -Fq "$gate" "$TEST_ROOT/routed/readiness.calls"; then
+    printf 'FAIL: successful readiness run did not consult gate: %s\n' "$gate" >&2
+    exit 1
+  fi
+done
 
 run_readiness_failure() {
   local boot=$1
@@ -174,6 +214,39 @@ run_readiness_failure() {
 run_readiness_failure wrong-kernel PVE_TEST_KERNEL=7.0.14-30-pve
 run_readiness_failure missing-vhci PVE_TEST_MISSING_VHCI=1
 run_readiness_failure missing-zfs PVE_TEST_NO_ZFS=1
+
+run_readiness_gate_failure() {
+  local boot=$1 reason=$2 expected_call=$3
+  shift 3
+  printf '%s\n' "$boot" > "$TEST_ROOT/routed/proc/sys/kernel/random/boot_id"
+  : > "$TEST_ROOT/routed/readiness.calls"
+  if env PATH="$BIN:$PATH" PVE_MANAGEMENT_TEST_ROOT="$TEST_ROOT/routed" PVE_IP_BIN="$BIN/ip" \
+    PVE_SYSTEMCTL_BIN="$BIN/systemctl" PVE_STORAGE_BIN="$BIN/pvesm" PVE_CURL_BIN="$BIN/curl" PVE_GETENT_BIN="$BIN/getent" \
+    PVE_UNAME_BIN="$BIN/uname" PVE_LSMOD_BIN="$BIN/lsmod" PVE_MODINFO_BIN="$BIN/modinfo" \
+    PVE_TEST_ROUTE_DEV=vmbr0 PVE_TEST_ROUTE_IP=192.0.2.99 "$@" \
+    "$ROOT/scripts/verify-pve-management-ready.sh" > "$TEST_ROOT/readiness-failure.log" 2>&1; then
+    printf 'FAIL: readiness accepted failed gate (%s).\n' "$boot" >&2
+    exit 1
+  fi
+  grep -Fq "$reason" "$TEST_ROOT/readiness-failure.log" || {
+    cat "$TEST_ROOT/readiness-failure.log" >&2
+    printf 'FAIL: readiness failed for the wrong reason (%s).\n' "$boot" >&2
+    exit 1
+  }
+  grep -Fq "$expected_call" "$TEST_ROOT/routed/readiness.calls" || {
+    printf 'FAIL: readiness did not consult expected gate (%s).\n' "$expected_call" >&2
+    exit 1
+  }
+  grep -Fxq "not-ready $boot" "$TEST_ROOT/routed/var/lib/first-boot-proxmox.status"
+}
+run_readiness_gate_failure failed-systemctl 'ssh.service is not active' \
+  'systemctl is-active --quiet ssh' PVE_TEST_SYSTEMCTL_FAIL=ssh
+run_readiness_gate_failure failed-getent 'name resolution for pve-mbp' \
+  'getent ahostsv4 pve-mbp' PVE_TEST_GETENT_FAIL=1
+run_readiness_gate_failure failed-pvesm 'local-lvm is not active' \
+  'pvesm status' PVE_TEST_PVESM_FAIL=1
+run_readiness_gate_failure failed-curl 'local HTTPS management endpoint did not respond' \
+  'curl --silent --show-error --insecure --fail' PVE_TEST_CURL_FAIL=1
 
 # A later boot without vmbr0 must replace the old ready result with its failure.
 printf 'later-boot\n' > "$TEST_ROOT/routed/proc/sys/kernel/random/boot_id"
