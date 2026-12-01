@@ -1,6 +1,6 @@
 #!/bin/sh
-# Runs as display.d/09t2guard before Debian's 10initial_auto chooses and writes
-# the globally largest free partition area.
+# partman-base runs executable display.d hooks in pathname order. This hook's
+# 09t2guard name sorts before partman-auto's unnumbered display.d/initial_auto.
 
 reject() {
   reason=$1
@@ -21,10 +21,10 @@ target_disk=/dev/nvme0n1
 partman_root=${T2_PARTMAN_ROOT:-}
 if [ -n "$partman_root" ]; then
   partman_lib="$partman_root/lib/partman/lib"
-  partman_choices="$partman_root/lib/partman/automatically_partition/20biggest_free/choices"
+  partman_choices="$partman_root/lib/partman/automatically_partition/biggest_free/choices"
 else
   partman_lib=/lib/partman/lib
-  partman_choices=/lib/partman/automatically_partition/20biggest_free/choices
+  partman_choices=/lib/partman/automatically_partition/biggest_free/choices
 fi
 
 if [ ! -r "$partman_lib/base.sh" ] || [ ! -r "$partman_lib/recipes.sh" ]; then
