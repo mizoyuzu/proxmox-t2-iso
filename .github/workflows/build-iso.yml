@@ -8,9 +8,8 @@ on:
   workflow_dispatch:
     inputs:
       kernel_tag:
-        description: "カーネル .deb のリリースタグ"
+        description: "ビルド元 SHA を含むカーネル .deb のリリースタグ"
         required: true
-        default: "kernel-7.0.14-30-pve-t2-r1"
 
 permissions:
   contents: read
@@ -20,7 +19,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      # actions/checkout v6.0.3 (Node 24)
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          persist-credentials: false
 
       - name: Install tools
         run: |
@@ -43,13 +45,44 @@ jobs:
           printf '%s\n' "$sha_sums" | grep -F "$iso" | sha256sum -c -
           echo "DEBIAN_ISO=$iso" >> "$GITHUB_ENV"
 
-      - name: Download T2 kernel debs from release
+      - name: Validate kernel release tag
+        env:
+          KERNEL_TAG: ${{ inputs.kernel_tag }}
+        run: |
+          set -euo pipefail
+          [[ "$KERNEL_TAG" =~ ^kernel-[A-Za-z0-9._-]+$ ]] || {
+            echo "invalid kernel release tag format" >&2
+            exit 1
+          }
+
+      - name: Download T2 kernel debs and checksum manifest from release
         env:
           GH_TOKEN: ${{ github.token }}
+          KERNEL_TAG: ${{ inputs.kernel_tag }}
         run: |
           set -euo pipefail
           mkdir -p debs
-          gh release download "${{ inputs.kernel_tag }}" --pattern '*.deb' --dir debs
+          gh release download "$KERNEL_TAG" --pattern '*.deb' --pattern SHA256SUMS --dir debs
+
+          [[ -f debs/SHA256SUMS ]] || { echo "release is missing SHA256SUMS" >&2; exit 1; }
+          shopt -s nullglob
+          packages=(debs/*.deb)
+          shopt -u nullglob
+          (( ${#packages[@]} > 0 )) || { echo "release contains no Debian packages" >&2; exit 1; }
+          if grep -Evq '^[0-9a-f]{64}  [A-Za-z0-9.+_-]+\.deb$' debs/SHA256SUMS; then
+            echo "invalid entry in SHA256SUMS" >&2
+            exit 1
+          fi
+          mapfile -t manifest_packages < <(sed -E 's/^[0-9a-f]{64}  //' debs/SHA256SUMS)
+          mapfile -t downloaded_packages < <(printf '%s\n' "${packages[@]##*/}" | sort)
+          mapfile -t manifest_packages_sorted < <(printf '%s\n' "${manifest_packages[@]}" | sort)
+          if (( ${#manifest_packages[@]} == 0 )) ||
+             (( ${#manifest_packages[@]} != ${#downloaded_packages[@]} )) ||
+             [[ "${manifest_packages_sorted[*]}" != "${downloaded_packages[*]}" ]]; then
+            echo "SHA256SUMS does not cover exactly the downloaded Debian packages" >&2
+            exit 1
+          fi
+          (cd debs && sha256sum --check SHA256SUMS)
 
       - name: Preflight selected PVE T2 image package
         run: |
@@ -89,8 +122,12 @@ jobs:
           chmod +x scripts/remaster-iso.sh
           ./scripts/remaster-iso.sh debian-13-t2-proxmox.iso
 
+      - name: Inspect remastered ISO
+        run: bash tests/inspect-iso.sh --require-tools debian-13-t2-proxmox.iso
+
+      # actions/upload-artifact v6.0.0 (Node 24)
       - name: Upload ISO artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: debian-13-t2-proxmox-iso
           path: debian-13-t2-proxmox.iso
