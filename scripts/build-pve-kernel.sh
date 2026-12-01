@@ -94,7 +94,30 @@ if [[ "$changelog_header" =~ $changelog_header_re ]]; then
 else
   fail "unexpected Debian changelog header: $changelog_header"
 fi
-package_version="${upstream_version}+t2r${REVISION}.${BUILD_ID}"
+
+# The top-level Makefile derives the expected .deb filenames from its own
+# KERNEL_* / KREL / PKG_REV_EXTRA variables, while debian/rules takes the
+# version from debian/changelog. Both must agree or 'make deb' looks for
+# artifacts the build never produces.
+makefile="$PVE_DIR/Makefile"
+[[ -f "$makefile" ]] || fail "missing pve-kernel Makefile: $makefile"
+make_var() {
+  local value
+  value="$(sed -n "s/^$1=//p" "$makefile")"
+  [[ -n "$value" && "$value" != *$'\n'* ]] || fail "cannot read $1 from $makefile"
+  printf '%s\n' "$value"
+}
+makefile_version="$(make_var KERNEL_MAJ).$(make_var KERNEL_MIN).$(make_var KERNEL_PATCHLEVEL)-$(make_var KREL)"
+[[ "$makefile_version" == "$upstream_version" ]] || \
+  fail "changelog version $upstream_version does not match Makefile version $makefile_version"
+
+pkg_rev_extra="+t2r${REVISION}.${BUILD_ID}"
+[[ "$(grep -c '^PKG_REV_EXTRA=' "$makefile")" == 1 && "$(sed -n 's/^PKG_REV_EXTRA=//p' "$makefile")" == '' ]] || \
+  fail "unexpected pve-kernel Makefile: PKG_REV_EXTRA is not a single empty assignment"
+sed -i "s/^PKG_REV_EXTRA=/PKG_REV_EXTRA=${pkg_rev_extra}/" "$makefile"
+echo "Makefile PKG_REV_EXTRA: $pkg_rev_extra"
+
+package_version="${upstream_version}${pkg_rev_extra}"
 dpkg --validate-version "$package_version" || fail "invalid Debian package version: $package_version"
 changelog_tmp="$BUILD_TMP/changelog"
 {
