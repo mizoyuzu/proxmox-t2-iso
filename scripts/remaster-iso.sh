@@ -223,8 +223,10 @@ SOURCE_DATE_EPOCH="$CPIO_SOURCE_DATE_EPOCH" "$ROOT/scripts/pack-reproducible-cpi
   "$PRESEED_STAGE" preseed.cfg preseed-manual.cfg > "$TREE/install.amd/preseed-initrd.cpio"
 chmod 0644 "$TREE/install.amd/preseed-initrd.cpio"
 
-PRESEED_MEMBERS="$(cpio -it < "$TREE/install.amd/preseed-initrd.cpio")"
-if [[ "$PRESEED_MEMBERS" != $'preseed.cfg\npreseed-manual.cfg' && "$PRESEED_MEMBERS" != $'./preseed.cfg\n./preseed-manual.cfg' ]]; then
+# The packer sorts members bytewise, so compare the normalized set, not the
+# order the members were assembled in.
+PRESEED_MEMBERS="$(cpio -it < "$TREE/install.amd/preseed-initrd.cpio" | sed 's#^\./##' | LC_ALL=C sort)"
+if [[ "$PRESEED_MEMBERS" != $'preseed-manual.cfg\npreseed.cfg' ]]; then
   echo "ERROR: preseed initrd must contain exactly preseed.cfg and preseed-manual.cfg, found: $PRESEED_MEMBERS" >&2
   exit 1
 fi
