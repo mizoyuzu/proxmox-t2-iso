@@ -120,6 +120,8 @@ jobs:
       - name: Create draft release and publish verified assets
         env:
           GH_TOKEN: ${{ github.token }}
+          # No checkout in this job; tell gh which repository to target.
+          GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ needs.build.outputs.release_tag }}
           REVISION: ${{ inputs.revision }}
           PVE_COMMIT: ${{ inputs.pve_commit }}
