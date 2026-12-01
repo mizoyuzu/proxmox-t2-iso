@@ -6,15 +6,15 @@ MacBookPro15,1 (Apple T2) 向けに Debian 13 netinst ISO をリマスターし�
 
 ## ビルド方針
 
-- PVE kernel はカーネル担当の workflow でビルドし、ISO は Release **`kernel-7.0.14-30-pve-t2-r1`** の image deb を取得します。カーネル関連ファイル変更をまとめ、ビルドは一度だけ行います。
+- PVE kernel はカーネル担当の workflow でビルドし、ISO はその Release の image deb を取得します。Release tag は `kernel-<kernel>-r<revision>-src-<source-sha>` 形式でビルド元 commit を含み、同名 tag の再利用は失敗します。カーネル関連ファイル変更をまとめ、ビルドは一度だけ行います。
 - ISO はマイルストーン時のみビルドします。ドキュメントや小さな変更のたびにカーネル/ISO のフルビルドは行いません。
-- `build-kernel.yml` は成功した場合のみ artifact と Release を公開します。ISO workflow は Release からカーネル `.deb` を取得します。
+- `build-kernel.yml` は build と publish の権限を分離し、検証に成功した場合だけ draft Release に deb と `SHA256SUMS` を載せて公開します。ISO workflow は Release から deb と `SHA256SUMS` を取得し、sha256 を照合してから使います。
 
 ## 必要なツールと ISO の作成
 
 リマスターに必要な主なコマンドは `xorriso`、`cpio`、`fakeroot`、`kmod`（`depmod`）、`python3`、`gzip`、`md5sum` と `dpkg-deb` です。`gh` は既存カーネル Release から `.deb` を取得する場合に使います。Debian/Ubuntu では `dpkg-deb` は `dpkg` パッケージに含まれます。
 
-Debian 13 amd64 netinst ISO と PVE T2 kernel image `.deb` を含むディレクトリを用意し、次のように実行します。PVE T2 image が優先され、旧 `linux-image-*.deb` は fallback 専用です。
+Debian 13 amd64 netinst ISO と PVE T2 kernel image `.deb` を含むディレクトリを用意し、次のように実行します。`proxmox-kernel-*-pve-t2_*.deb` がちょうど 1 個必要で、旧 `linux-image-*.deb` や複数候補は remaster が拒否します。
 
 ```sh
 DEBIAN_ISO=/path/debian-13.x-amd64-netinst.iso \
@@ -22,11 +22,12 @@ KERNEL_DEB_DIR=/path/debs \
   ./scripts/remaster-iso.sh out.iso
 ```
 
-Release からカーネルパッケージを取得する例:
+Release からカーネルパッケージを取得する例（`<kernel-tag>` は sha 入りの tag に置き換え）:
 
 ```sh
 mkdir -p debs
-gh release download kernel-7.0.14-30-pve-t2-r1 --pattern '*.deb' --dir debs
+gh release download <kernel-tag> --pattern '*.deb' --pattern SHA256SUMS --dir debs
+(cd debs && sha256sum --check SHA256SUMS)
 ```
 
 オプションの環境変数:
@@ -104,8 +105,8 @@ HTTPS readiness 検査は local endpoint の応答性を調べ、現在の DHCP 
 
 ## カーネル
 
-- installer と installed OS は Proxmox `pve-kernel` **7.0.14-30** + t2linux patch set をベースにした `proxmox-kernel-7.0.14-30-pve-t2` を使用します。release tag は `kernel-7.0.14-30-pve-t2-r1`、kernel version は `7.0.14-30-pve-t2` です。
-- ISO は PVE T2 image deb を優先し、headers / signed-template / meta deb は除外します。旧 `linux-image-*.deb` は移行用 fallback です。`/t2/debs/` には image deb だけを格納します。
+- installer と installed OS は Proxmox `pve-kernel` **7.0.14-30** + t2linux patch set をベースにした `proxmox-kernel-7.0.14-30-pve-t2` を使用します。release tag は `kernel-7.0.14-30-pve-t2-r<rev>-src-<source-sha>` 形式、kernel version は `7.0.14-30-pve-t2`、Debian package version は `+t2r<rev>.<source-sha>` を含みます。旧 `kernel-7.0.14-30-pve-t2-r1` は SHA256SUMS を持たないため、新 workflow では再ビルドした Release を使ってください。
+- ISO は PVE T2 image deb をちょうど 1 個要求し、headers / signed-template / meta deb と旧 `linux-image-*.deb` は拒否します。`/t2/debs/` には image deb だけを格納します。
 - first-boot は起動中の kernel が `*-pve-t2` または互換 `*-t2-pve` でなければ停止します。GRUB は stock PVE kernel を fallback として残し、version-specific T2 kernel ID を既定に pin します。
 - ISO の installer initrd は storage、filesystem、T2/input、USB/Thunderbolt/network、crypto の必要 modules と依存だけを収録し、200 MiB のサイズ上限を検査します。依存 module を追加するときは `scripts/installer-modules.txt` を更新します。
 - first-boot readiness では T2BCE modules と `modinfo zfs` も検査します。root filesystem は ext4 + LVM-thin、thin pool は `pve/data` です。

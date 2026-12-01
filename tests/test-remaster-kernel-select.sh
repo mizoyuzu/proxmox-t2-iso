@@ -61,30 +61,29 @@ prepare_kernel_modules_path "$PVE_EXTRACT" 7.0.14-30-pve-t2
 [[ $(readlink "$PVE_EXTRACT/lib/modules") == ../usr/lib/modules ]]
 [[ -d "$PVE_EXTRACT/lib/modules/7.0.14-30-pve-t2" ]]
 
+# Stock/legacy linux-image packages are not a fallback; the selector fails closed.
 rm -f "$DEBS"/proxmox-kernel-*.deb "$DEBS"/*.package "$DEBS"/*.layout
 make_deb linux-image-amd64_6.18_all.deb linux-image-amd64
 make_deb linux-image-6.18.56-t2-pve_6.18.56_amd64.deb linux-image-6.18.56-t2-pve
-selected=$(select_deb)
-[[ $selected == "$DEBS/linux-image-6.18.56-t2-pve_6.18.56_amd64.deb" ]] || {
-  printf 'FAIL: legacy linux-image fallback was not selected: %s\n' "$selected" >&2
+if select_deb >"$WORK/legacy.out" 2>"$WORK/legacy.err"; then
+  echo 'FAIL: selector accepted a stock/legacy linux-image fallback' >&2
   exit 1
-}
-LEGACY_EXTRACT="$WORK/legacy-extract"
-PATH="$BIN:$PATH" dpkg-deb -x "$selected" "$LEGACY_EXTRACT"
-[[ -d "$LEGACY_EXTRACT/lib/modules/6.18.56-t2-pve" ]]
-prepare_kernel_modules_path "$LEGACY_EXTRACT" 6.18.56-t2-pve
-[[ -d "$LEGACY_EXTRACT/lib/modules/6.18.56-t2-pve" && ! -L "$LEGACY_EXTRACT/lib/modules" ]]
+fi
+grep -q 'expected exactly one usable PVE T2 kernel image deb, found 0' "$WORK/legacy.err"
 
-make_deb linux-image-6.18.57-t2-pve_6.18.57_amd64.deb linux-image-6.18.57-t2-pve
+# Never guess between multiple PVE T2 image packages.
+rm -f "$DEBS"/*.deb "$DEBS"/*.package "$DEBS"/*.layout
+make_deb proxmox-kernel-7.0.14-30-pve-t2_a.deb proxmox-kernel-7.0.14-30-pve-t2 lib
+make_deb proxmox-kernel-6.18.56-pve-t2_b.deb proxmox-kernel-6.18.56-pve-t2 lib
 if select_deb >/dev/null 2>&1; then
-  echo 'FAIL: selector silently chose between multiple fallback image packages' >&2
+  echo 'FAIL: selector accepted multiple PVE T2 image packages' >&2
   exit 1
 fi
 
-rm -f "$DEBS"/*.deb "$DEBS"/*.package
+rm -f "$DEBS"/*.deb "$DEBS"/*.package "$DEBS"/*.layout
 if select_deb >/dev/null 2>&1; then
   echo 'FAIL: selector succeeded without a kernel image package' >&2
   exit 1
 fi
 
-printf 'PASS: remaster selects PVE T2 first, handles usr/lib and legacy lib module layouts, excludes non-image packages, and uses the legacy fallback safely.\n'
+printf 'PASS: remaster selects exactly one PVE T2 image, handles usr/lib module layouts, excludes non-image packages, and rejects stock/legacy or ambiguous payloads.\n'
