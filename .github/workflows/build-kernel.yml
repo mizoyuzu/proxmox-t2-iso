@@ -19,14 +19,21 @@ on:
         default: "1"
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 360
+    permissions:
+      contents: read
+    outputs:
+      release_tag: ${{ steps.release-tag.outputs.tag }}
     steps:
-      - uses: actions/checkout@v4
+      # actions/checkout v6.0.3 (Node 24)
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          persist-credentials: false
 
       - name: Free disk space
         run: |
@@ -55,12 +62,22 @@ jobs:
           PVE_COMMIT: ${{ inputs.pve_commit }}
           T2_COMMIT: ${{ inputs.t2_commit }}
           REVISION: ${{ inputs.revision }}
+          BUILD_ID: ${{ github.sha }}
         run: bash scripts/build-pve-kernel.sh
+
+      - name: Create release checksum manifest
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          packages=(out/*.deb)
+          (( ${#packages[@]} > 0 )) || { echo "no verified debs in out/" >&2; exit 1; }
+          (cd out && sha256sum -- *.deb > SHA256SUMS)
 
       - name: Resolve release tag
         id: release-tag
         env:
           REVISION: ${{ inputs.revision }}
+          BUILD_ID: ${{ github.sha }}
         run: |
           set -euo pipefail
           shopt -s nullglob
@@ -70,30 +87,65 @@ jobs:
             echo "expected exactly one PVE T2 image package, found ${#images[@]}" >&2
             exit 1
           fi
-          bash scripts/verify-pve-kernel.sh "${images[0]}"
           package_name="$(dpkg-deb -f "${images[0]}" Package)"
           kernel_release="${package_name#proxmox-kernel-}"
-          tag="kernel-${kernel_release}-r${REVISION}"
+          tag="kernel-${kernel_release}-r${REVISION}-src-${BUILD_ID}"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "Resolved release tag: $tag"
 
-      - name: Upload artifacts
-        if: ${{ always() }}
-        uses: actions/upload-artifact@v4
+      # actions/upload-artifact v6.0.0 (Node 24)
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: pve-t2-kernel-debs-r${{ inputs.revision }}
-          path: out/*.deb
-          if-no-files-found: ignore
+          name: pve-t2-kernel-${{ inputs.revision }}-${{ github.sha }}
+          path: |
+            out/*.deb
+            out/SHA256SUMS
+          if-no-files-found: error
           retention-days: 30
 
-      - name: Publish release
-        if: ${{ success() }}
-        uses: softprops/action-gh-release@v2
+  publish:
+    needs: build
+    if: needs.build.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      # actions/download-artifact v7.0.0 (Node 24)
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
         with:
-          tag_name: ${{ steps.release-tag.outputs.tag }}
-          name: Proxmox T2 kernel ${{ steps.release-tag.outputs.tag }}
-          files: out/*.deb
-          body: |
-            Proxmox pve-kernel commit `${{ inputs.pve_commit }}` with t2linux patches `${{ inputs.t2_commit }}`.
-            Includes the patched T2 drivers and ZFS for Proxmox VE on Debian 13.
-            Package revision: ${{ inputs.revision }}.
+          name: pve-t2-kernel-${{ inputs.revision }}-${{ github.sha }}
+          path: release
+
+      - name: Create draft release and publish verified assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.build.outputs.release_tag }}
+          REVISION: ${{ inputs.revision }}
+          PVE_COMMIT: ${{ inputs.pve_commit }}
+          T2_COMMIT: ${{ inputs.t2_commit }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^kernel-[A-Za-z0-9._-]+$ ]]
+
+          # Never reuse an existing tag. Distinguish an expected 404 from API or
+          # authentication errors rather than treating every error as absence.
+          if tag_response="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${RELEASE_TAG}" 2>&1)"; then
+            echo "release tag already exists: $RELEASE_TAG" >&2
+            exit 1
+          elif [[ "$tag_response" != *"HTTP 404"* && "$tag_response" != *"Not Found"* ]]; then
+            echo "could not confirm the release tag is absent: $tag_response" >&2
+            exit 1
+          fi
+
+          shopt -s nullglob
+          assets=(release/*.deb release/SHA256SUMS)
+          (( ${#assets[@]} > 1 )) || { echo "release assets are missing" >&2; exit 1; }
+          gh release create "$RELEASE_TAG" "${assets[@]}" \
+            --draft \
+            --target "$GITHUB_SHA" \
+            --title "Proxmox T2 kernel $RELEASE_TAG" \
+            --notes "PVE commit $PVE_COMMIT with t2linux patches $T2_COMMIT. Package revision: $REVISION. Source: $GITHUB_SHA. SHA256SUMS covers all Debian packages."
+          # The release remains a draft if creation or any upload fails. Only
+          # make it public after the complete asset upload command succeeds.
+          gh release edit "$RELEASE_TAG" --draft=false

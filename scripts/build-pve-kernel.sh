@@ -10,6 +10,7 @@ REPO_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd)"
 PVE_COMMIT="${PVE_COMMIT:-1cc9d3c72dff80f433cf090707c52c477d920540}"
 T2_COMMIT="${T2_COMMIT:-7214248ed18659d576cc3a7feda20329d1eefc6f}"
 REVISION="${REVISION:-1}"
+BUILD_ID="${BUILD_ID:-${GITHUB_SHA:-$(git -C "$REPO_ROOT" rev-parse HEAD)}}"
 PVE_REPO_URL="https://git.proxmox.com/git/pve-kernel.git"
 T2_REPO_URL="https://github.com/t2linux/linux-t2-patches.git"
 BUILD_ROOT="${BUILD_ROOT:-$REPO_ROOT/build/pve-kernel}"
@@ -23,8 +24,10 @@ fail() {
 [[ "$PVE_COMMIT" =~ ^[0-9a-f]{40}$ ]] || fail "PVE_COMMIT must be a full lowercase 40-character SHA"
 [[ "$T2_COMMIT" =~ ^[0-9a-f]{40}$ ]] || fail "T2_COMMIT must be a full lowercase 40-character SHA"
 [[ "$REVISION" =~ ^[1-9][0-9]*$ ]] || fail "REVISION must be a positive integer"
+[[ "$BUILD_ID" =~ ^[0-9a-f]{40}$ ]] || fail "BUILD_ID must be a full lowercase 40-character source SHA"
 command -v git >/dev/null || fail "git is required"
 command -v docker >/dev/null || fail "Docker is required"
+command -v dpkg >/dev/null || fail "dpkg is required"
 
 mkdir -p -- "$BUILD_ROOT"
 BUILD_TMP="$(mktemp -d "$BUILD_ROOT/run.XXXXXX")"
@@ -77,7 +80,31 @@ git -C "$PVE_DIR" config user.email "ci@t2.local"
 git -C "$PVE_DIR" config user.name "T2 kernel builder"
 git -C "$PVE_DIR" am "$REPO_ROOT/T2.patch"
 
-echo "Building packages in debian:trixie (revision $REVISION)"
+# Include both the requested package revision and the exact workflow source
+# commit in the Debian version so distinct builds cannot produce identical
+# package versions. Keep the upstream version/changelog history intact.
+changelog="$PVE_DIR/debian/changelog"
+[[ -f "$changelog" ]] || fail "missing Debian changelog: $changelog"
+IFS= read -r changelog_header < "$changelog" || fail "cannot read Debian changelog header"
+changelog_header_re='^([^[:space:]]+)[[:space:]]+\(([^)]+)\)(.*)$'
+if [[ "$changelog_header" =~ $changelog_header_re ]]; then
+  changelog_package="${BASH_REMATCH[1]}"
+  upstream_version="${BASH_REMATCH[2]}"
+  changelog_suffix="${BASH_REMATCH[3]}"
+else
+  fail "unexpected Debian changelog header: $changelog_header"
+fi
+package_version="${upstream_version}+t2r${REVISION}.${BUILD_ID}"
+dpkg --validate-version "$package_version" || fail "invalid Debian package version: $package_version"
+changelog_tmp="$BUILD_TMP/changelog"
+{
+  printf '%s (%s)%s\n' "$changelog_package" "$package_version" "$changelog_suffix"
+  tail -n +2 -- "$changelog"
+} > "$changelog_tmp"
+cat -- "$changelog_tmp" > "$changelog"
+echo "Debian package version: $package_version"
+
+echo "Building packages in debian:trixie (revision $REVISION, build $BUILD_ID)"
 docker run --privileged --rm -i \
   --mount "type=bind,source=$PVE_DIR,target=/repo" \
   --workdir /repo \
@@ -126,9 +153,17 @@ shopt -u nullglob
 (( ${#image_packages[@]} == 1 )) || \
   fail "expected exactly one proxmox-kernel-*-pve-t2 image package, found ${#image_packages[@]}"
 
+for package in "${packages[@]}"; do
+  generated_version="$(dpkg-deb -f "$package" Version)" || \
+    fail "cannot read Debian Version from $(basename -- "$package")"
+  [[ "$generated_version" == *"+t2r${REVISION}.${BUILD_ID}"* ]] || \
+    fail "$(basename -- "$package") has Version '$generated_version', expected revision/build marker +t2r${REVISION}.${BUILD_ID}"
+done
+"$SCRIPT_DIR/verify-pve-kernel.sh" "${image_packages[0]}"
+
+# Only expose packages after package-version and kernel-content checks pass.
 cp -- "${packages[@]}" "$ARTIFACT_STAGE/"
 mkdir -p -- "$OUT_DIR"
 cp -f -- "$ARTIFACT_STAGE"/*.deb "$OUT_DIR/"
-"$SCRIPT_DIR/verify-pve-kernel.sh" "$ARTIFACT_STAGE/$(basename -- "${image_packages[0]}")"
 echo "=== PVE T2 kernel packages ==="
 ls -lh -- "$OUT_DIR"/*.deb
