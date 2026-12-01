@@ -223,6 +223,15 @@ grub_default_matches() {
   ' "$config"
 }
 
+grub_settings_are_unique() {
+  local config=$1
+  awk '
+    /^[[:space:]]*GRUB_DEFAULT=/ { defaults++ }
+    /^[[:space:]]*GRUB_TIMEOUT=/ { timeouts++ }
+    END { exit !(defaults == 1 && timeouts == 1) }
+  ' "$config"
+}
+
 write_grub_defaults() {
   local defaults_file=$1 wanted=$2 quoted defaults_line defaults_tmp
   printf -v quoted '%q' "$wanted"
@@ -275,7 +284,7 @@ pin_t2_grub_default() {
   current_grub_timeout=$(sed -n 's/^GRUB_TIMEOUT=//p' "$defaults_file" | head -n 1)
   printf -v quoted '%q' "$t2_id_path"
   if [[ "$current_grub_default" == "$quoted" && "$current_grub_timeout" == 10 ]] &&
-     grub_default_matches "$t2_id_path" "$grub_cfg"; then
+     grub_settings_are_unique "$defaults_file" && grub_default_matches "$t2_id_path" "$grub_cfg"; then
     log "GRUB_DEFAULT already resolves to T2 ID path ${t2_id_path}."
   else
     if ! write_grub_defaults "$defaults_file" "$t2_id_path"; then

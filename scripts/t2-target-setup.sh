@@ -228,6 +228,8 @@ done
 cp -- "$CDROM/t2/systemd/pve-cluster-hosts-sync.conf" \
   "$TARGET/etc/systemd/system/pve-cluster.service.d/10-pve-mbp-hosts-sync.conf"
 
+# Accepted risk for this personal install: root password SSH is enabled for
+# access from the trusted local LAN; do not expose SSH beyond that network.
 printf '%s\n' 'PermitRootLogin yes' 'PasswordAuthentication yes' > "$TARGET/etc/ssh/sshd_config.d/10-t2.conf"
 chmod 0644 "$TARGET/etc/ssh/sshd_config.d/10-t2.conf"
 if [ -f "$CDROM/t2/ssh/authorized_keys" ]; then
