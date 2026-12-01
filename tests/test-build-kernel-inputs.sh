@@ -176,7 +176,8 @@ grep -q "Using linux-t2-patches commit ${pinned_commit}" "$fixture/latest.log"
 printf 'KVER=9.9.9\n' > "$patch_repo/version"
 "$real_git" -C "$patch_repo" add version
 "$real_git" -C "$patch_repo" commit -qm 'fixture mismatched version declaration'
-export PATCH_COMMIT="$("$real_git" -C "$patch_repo" rev-parse HEAD)"
+PATCH_COMMIT=$("$real_git" -C "$patch_repo" rev-parse HEAD)
+export PATCH_COMMIT
 status=0
 (cd "$project" && ./scripts/build-kernel.sh > "$fixture/latest.log" 2>&1) || status=$?
 if [ "$status" -eq 0 ] || ! grep -q "must be exactly 'KVER=1.2.3'" "$fixture/latest.log"; then

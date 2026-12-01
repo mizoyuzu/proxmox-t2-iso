@@ -25,6 +25,7 @@ make_package() {
     modules_root="$root/lib/modules/7.0.14-30-pve-t2"
   fi
   mkdir -p "$root/DEBIAN" "$root/boot" "$modules_root/kernel/fixture"
+  chmod 0755 "$root/DEBIAN"
   cat > "$root/DEBIAN/control" <<CONTROL
 Package: $package_name
 Version: 7.0.14-30
@@ -62,8 +63,15 @@ CONTROL
   done
 
   mkdir -p "$(dirname -- "$deb")"
-  dpkg-deb --root-owner-group --build "$root" "$deb" >/dev/null
-  printf '%s\n' "$deb"
+  if ! dpkg-deb --root-owner-group --build "$root" "$deb" >/dev/null; then
+    printf 'failed to build %s fixture image package with dpkg-deb\n' "$case_name" >&2
+    return 1
+  fi
+  if [[ ! -f "$deb" ]]; then
+    printf 'dpkg-deb reported success but did not create fixture package: %s\n' "$deb" >&2
+    return 1
+  fi
+  built_deb=$deb
 }
 
 expect_failure() {
@@ -81,34 +89,43 @@ expect_failure() {
   fi
 }
 
-valid_deb="$(make_package valid proxmox-kernel-7.0.14-30-pve-t2 valid)"
+make_package valid proxmox-kernel-7.0.14-30-pve-t2 valid
+valid_deb=$built_deb
 "$verifier" "$valid_deb"
 
-legacy_deb="$(make_package legacy proxmox-kernel-7.0.14-30-pve-t2 valid legacy)"
+make_package legacy proxmox-kernel-7.0.14-30-pve-t2 valid legacy
+legacy_deb=$built_deb
 "$verifier" "$legacy_deb"
 
-missing_config_deb="$(make_package missing-config proxmox-kernel-7.0.14-30-pve-t2 missing-config)"
+make_package missing-config proxmox-kernel-7.0.14-30-pve-t2 missing-config
+missing_config_deb=$built_deb
 expect_failure "$missing_config_deb" "CONFIG_KVM is not enabled"
 
-wrong_t2_mode_deb="$(make_package wrong-t2-mode proxmox-kernel-7.0.14-30-pve-t2 wrong-t2-mode)"
+make_package wrong-t2-mode proxmox-kernel-7.0.14-30-pve-t2 wrong-t2-mode
+wrong_t2_mode_deb=$built_deb
 expect_failure "$wrong_t2_mode_deb" "CONFIG_T2BCE_CORE must be built as a module"
 
-missing_module_deb="$(make_package missing-module proxmox-kernel-7.0.14-30-pve-t2 missing-module)"
+make_package missing-module proxmox-kernel-7.0.14-30-pve-t2 missing-module
+missing_module_deb=$built_deb
 expect_failure "$missing_module_deb" "required kernel module is missing: zfs.ko"
 
-wrong_gmux_deb="$(make_package wrong-gmux-name proxmox-kernel-7.0.14-30-pve-t2 wrong-gmux-name)"
+make_package wrong-gmux-name proxmox-kernel-7.0.14-30-pve-t2 wrong-gmux-name
+wrong_gmux_deb=$built_deb
 expect_failure "$wrong_gmux_deb" "required kernel module is missing: apple-gmux.ko"
 
-headers_deb="$(make_package headers proxmox-headers-7.0.14-30-pve-t2 valid)"
+make_package headers proxmox-headers-7.0.14-30-pve-t2 valid
+headers_deb=$built_deb
 expect_failure "$headers_deb" "unexpected Debian Package field"
 headers_named_deb="${headers_deb/proxmox-kernel-/proxmox-headers-}"
 mv -- "$headers_deb" "$headers_named_deb"
 expect_failure "$headers_named_deb" "not a proxmox-kernel-*-pve-t2 image package"
 
-meta_deb="$(make_package meta proxmox-kernel-7.0 valid)"
+make_package meta proxmox-kernel-7.0 valid
+meta_deb=$built_deb
 expect_failure "$meta_deb" "unexpected Debian Package field"
 
-signed_deb="$(make_package signed-template proxmox-kernel-7.0.14-30-pve-t2-signed-template valid)"
+make_package signed-template proxmox-kernel-7.0.14-30-pve-t2-signed-template valid
+signed_deb=$built_deb
 # The filename intentionally looks like the image package: inspect package metadata too.
 expect_failure "$signed_deb" "unexpected Debian Package field"
 
