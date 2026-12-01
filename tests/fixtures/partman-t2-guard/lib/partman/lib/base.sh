@@ -8,7 +8,8 @@ db_get() {
     partman-auto/init_automatically_partition) RET=biggest_free ;;
     partman-auto/method) RET= ;;
     partman-auto/choose_recipe) RET=pve-final ;;
-    partman-auto/expert_recipe) RET='pve-final :: fixture recipe' ;;
+    partman-auto/expert_recipe)
+      RET=${T2_PARTMAN_EXPERT_RECIPE:-'pve-final :: 512 512 512 free $iflabel{ gpt } method{ efi } format{ } . 2048 2048 2048 ext4 $primary{ } $bootable{ } method{ format } format{ } use_filesystem{ } filesystem{ ext4 } mountpoint{ /boot } . 4096 4096 4096 linux-swap method{ swap } format{ } . 20480 20480 32768 ext4 method{ format } format{ } use_filesystem{ } filesystem{ ext4 } mountpoint{ / } . 1 1 -1 free $primary{ } method{ lvm } vg_name{ pve } .'} ;;
     *) RET= ;;
   esac
 }

@@ -2,6 +2,8 @@
 
 この手順は Debian Installer のパーティション配置、既存パーティションの保持、インストール先のファイル、LVM の状態をオフラインで確認するためのものです。**実機・実ディスクでは実行しないでください。** すべての書き込み先は使い捨ての VM ディスクイメージに限定します。
 
+**Current HEAD の fresh VM dry run は未実施です。** 2026-11-21 の結果は過去の HEAD に対する履歴であり、今回修正した partman guard の経路や動作を検証していません。次の VM dry run で guard 修正を再確認し、結果を記録してください。
+
 2026-11-21 に、使い捨て 64 GiB GPT ディスクと UEFI QEMU で final preseed の F テストを実施しました。p1/p2 の保持、p3–p7 の作成、partman の追加ダイアログがないこと、`late_command` による p7 の `pvcreate` / `vgcreate pve`、空き extents 7937 × 4 MiB（31.00 GiB）を確認済みです。最終リマスター ISO の CI ビルド、VM インストーラ完了、およびオフライン検査の結果は、この文書末尾の [CI8 最終検証結果](#ci8-最終検証結果-2026-11-21)に記録しています。
 
 ## 1. ホスト要件
@@ -20,9 +22,11 @@ sudo apt-get install -y qemu-system-x86 qemu-system-gui ovmf parted gdisk xorris
 
 ## partman の対象ディスク guard
 
-Debian 13.8 の `partman-auto/automatically_partition/20biggest_free/choices` は、`$DEVICES` 全体を走査して最大の free extent を返します。`partman-auto/disk=/dev/nvme0n1` は、`partman-auto/method` を設定しない `biggest_free` の選択肢を絞り込みません。そこで T2 preseed は `partman/early_command` から guard を `/lib/partman/display.d/09t2guard` に配置します。Debian の display hook 順では `09t2guard` は `10initial_auto` より先に動くため、partman が自動パーティションを作成する前に検査できます。
+Debian trixie の partman-auto 177 では、セレクターは `/lib/partman/automatically_partition/biggest_free/choices` にあります（[`automatically_partition/_numbers`](https://sources.debian.org/src/partman-auto/177/automatically_partition/_numbers/)、[`biggest_free/choices`](https://sources.debian.org/src/partman-auto/177/automatically_partition/biggest_free/choices/)）。`_numbers` の `20 biggest_free` は選択肢名の対応表であり、`20biggest_free` というディレクトリ名ではありません。セレクターは `$DEVICES` 全体を走査して最大の free extent を返します。`partman-auto/disk=/dev/nvme0n1` は、`partman-auto/method` を設定しない `biggest_free` の選択肢を絞り込みません。
 
-Guard は Debian の実際の `biggest_free/choices` を呼び、選ばれた partman device が GPT の `/dev/nvme0n1` か確認します。さらに Debian の recipe decoder で `pve-final` の最低サイズと、min より大きい factor を持つ有限パーティションの拡張量を計算します。現行レシピでは `/boot` に最大 512 MB を先に割り当てます。残りの PV に 32 MiB（8 extents）と最終パーティションの alignment 用 4 MiB、合計 36 MiB を確保できない場合、guard は exit 255 で自動処理を止めます。エラーは installer log に記録され、ディスク構成を直してから再試行できます。
+T2 preseed は `partman/early_command` から guard を `/lib/partman/display.d/09t2guard` に配置します。partman-base 237 の [`partman` display hook loop](https://sources.debian.org/src/partman-base/237/partman/) は `/lib/partman/display.d/*` の実行可能ファイルを pathname 順に実行し、partman-auto 177 の [`display.d/initial_auto`](https://sources.debian.org/src/partman-auto/177/display.d/initial_auto/) は `10initial_auto` ではなく `initial_auto` という名前です。従って `09t2guard` はその hook より前に実行されます。
+
+Guard は Debian の `biggest_free/choices` を呼び、選ばれた partman device が GPT の `/dev/nvme0n1` か確認します。さらに installer にロードされた Debian recipe decoder で `pve-final` の最低サイズと、min より大きい factor を持つ有限パーティションの拡張量を計算します。現行レシピでは `/boot` は固定 2048 MB です。残りの PV に 32 MiB（8 extents）と最終パーティションの alignment 用 4 MiB、合計 36 MiB を確保できない場合、guard は exit 255 で自動処理を止めます。エラーは installer log に記録され、ディスク構成を直してから再試行できます。
 
 他ディスクや USB インストーラの接続自体は許可します。Debian が `/dev/nvme0n1` 以外を最大 free extent と判断した場合は、書き込みを始める前に停止します。この guard の fixture 検証は block device を使いません:
 
@@ -30,7 +34,7 @@ Guard は Debian の実際の `biggest_free/choices` を呼び、選ばれた pa
 ./tests/test-partman-t2-guard.sh
 ```
 
-これは partman hook の wrong-device / 容量不足時の exit 255 と、条件を満たす対象 disk の許可を確認する shell fixture です。QEMU の実際の partman ドライランは次の手順で別途実施します。
+これは partman hook の wrong-device / 容量不足時の exit 255 と、条件を満たす対象 disk の許可を確認する shell fixture です。fixture は Debian trixie の実ディレクトリ名 `biggest_free/choices` を再現し、誤った `20biggest_free/choices` だけがある場合の拒否も検査します。ただし Debian の実 udeb / ISO の partman ライブラリ自体を展開して guard を実行するテストではありません。QEMU の実際の partman ドライランは次の手順で別途実施し、今回の guard 修正を再検証する必要があります。
 
 ## 2. 64 GiB のテストディスクを作る
 
