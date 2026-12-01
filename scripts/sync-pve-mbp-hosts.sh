@@ -7,7 +7,6 @@ readonly ROOT=${PVE_MANAGEMENT_TEST_ROOT:-}
 readonly HOSTS_FILE="${ROOT}/etc/hosts"
 readonly HOSTNAME_FILE="${ROOT}/etc/hostname"
 readonly DONE_FILE="${ROOT}/var/lib/first-boot-proxmox.done"
-readonly NET_CLASS="${ROOT}/sys/class/net"
 readonly IP_BIN=${PVE_IP_BIN:-ip}
 readonly WAIT_SECONDS=${PVE_HOST_SYNC_WAIT_SECONDS:-30}
 readonly POLL_SECONDS=${PVE_HOST_SYNC_POLL_SECONDS:-2}

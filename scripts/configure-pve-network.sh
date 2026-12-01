@@ -138,6 +138,25 @@ nic_stanza_is_safe() {
   ' "$INTERFACES_FILE"
 }
 
+nic_has_interfaces_d_stanza() {
+  local nic=$1 file
+  [[ -d $INTERFACES_D ]] || return 1
+
+  # ifupdown2 accepts source globs; conservatively inspect every visible file
+  # in interfaces.d rather than trying to reimplement its source expansion.
+  # Any existing iface stanza for the uplink could compete with the bridge's
+  # configuration, including a DHCP stanza in an included file.
+  local files=("${INTERFACES_D}"/*)
+  for file in "${files[@]}"; do
+    [[ -f $file && -r $file ]] || continue
+    if awk -v nic="$nic" '$1 == "iface" && $2 == nic { found=1 } END { exit !found }' "$file"; then
+      printf '%s\n' "$file"
+      return 0
+    fi
+  done
+  return 1
+}
+
 write_candidate() {
   local output=$1 nic=$2 mac=$3
   awk -v nic="$nic" '
@@ -177,9 +196,12 @@ main() {
     printf '%s %s\n' "$SELECTED_NIC" "$SELECTED_IP"
     return 0
   fi
+  local main_has_vmbr0=0 migrate_old=0 mac candidate conflict_file
   nic_stanza_is_safe "$SELECTED_NIC" || die "${SELECTED_NIC} has a custom non-DHCP address configuration; refusing to bridge it."
+  if conflict_file=$(nic_has_interfaces_d_stanza "$SELECTED_NIC"); then
+    die "${conflict_file} defines ${SELECTED_NIC}; reconcile or remove that interfaces.d stanza before creating vmbr0."
+  fi
 
-  local main_has_vmbr0=0 migrate_old=0 mac candidate
   grep -Eq '^[[:space:]]*iface[[:space:]]+vmbr0[[:space:]]' "$INTERFACES_FILE" && main_has_vmbr0=1 || true
   if (( ! main_has_vmbr0 )) && grep -Eq '^[[:space:]]*(auto|allow-hotplug)[[:space:]].*\bvmbr0\b' "$INTERFACES_FILE"; then
     die 'vmbr0 is listed for automatic activation without a compatible iface stanza; leaving it unchanged.'
@@ -212,7 +234,17 @@ main() {
   fi
   mv -f -- "$candidate" "$INTERFACES_FILE"
   if ! "$IFQUERY_BIN" vmbr0 >&2 || ! "$IFQUERY_BIN" --list | grep -Fxq vmbr0; then
-    die 'ifquery could not reread vmbr0 from /etc/network/interfaces.'
+    local restore_tmp
+    restore_tmp=$(mktemp "${NETWORK_DIR}/interfaces.restore.XXXXXX") ||
+      die "ifquery could not reread vmbr0; unable to stage restore from ${BACKUP_FILE}."
+    if ! cp -a -- "$BACKUP_FILE" "$restore_tmp" || ! mv -f -- "$restore_tmp" "$INTERFACES_FILE"; then
+      rm -f -- "$restore_tmp"
+      die "ifquery could not reread vmbr0; restore failed, original backup remains at ${BACKUP_FILE}."
+    fi
+    if (( migrate_old )) && ! mv -f -- "$OLD_BRIDGE_BACKUP" "$OLD_BRIDGE_FILE"; then
+      die "ifquery could not reread vmbr0; /etc/network/interfaces was restored, but the old bridge file remains at ${OLD_BRIDGE_BACKUP}."
+    fi
+    die "ifquery could not reread vmbr0; restored ${INTERFACES_FILE} from ${BACKUP_FILE}."
   fi
   log "PVE-managed vmbr0 uses ${SELECTED_NIC} (routed IPv4 ${SELECTED_IP}); it will activate at the next reboot."
   printf '%s %s\n' "$SELECTED_NIC" "$SELECTED_IP"
