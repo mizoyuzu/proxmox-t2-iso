@@ -142,7 +142,10 @@ if run_setup "$WORK/auto-ambiguous" auto >/dev/null 2>&1; then
   echo 'FAIL: auto accepted multiple unused LVM reservations' >&2
   exit 1
 fi
-! grep -q '^pvcreate\|^vgcreate' "$WORK/auto-ambiguous/commands.log"
+if grep -q '^pvcreate\|^vgcreate' "$WORK/auto-ambiguous/commands.log"; then
+  echo 'FAIL: auto mode wrote a PV/VG for ambiguous reservations' >&2
+  exit 1
+fi
 grep -q 'expected exactly one unused LVM reservation' "$WORK/auto-ambiguous/target/var/log/t2-target-setup.log"
 
 make_case auto-signed
@@ -151,7 +154,10 @@ if run_setup "$WORK/auto-signed" auto T2_TEST_DISK_SIGNATURE=ext4 >/dev/null 2>&
   echo 'FAIL: auto mode accepted an LVM reservation with a filesystem signature' >&2
   exit 1
 fi
-! grep -q '^pvcreate\|^vgcreate' "$WORK/auto-signed/commands.log"
+if grep -q '^pvcreate\|^vgcreate' "$WORK/auto-signed/commands.log"; then
+  echo 'FAIL: auto mode wrote a PV/VG despite a filesystem signature' >&2
+  exit 1
+fi
 
 make_case auto-blkid-error
 cp "$WORK/auto-valid/udev/b259:0:9" "$WORK/auto-blkid-error/udev/b259:0:9"
@@ -159,12 +165,18 @@ if run_setup "$WORK/auto-blkid-error" auto T2_TEST_BLKID_EXIT=4 >/dev/null 2>&1;
   echo 'FAIL: auto mode ignored an unexpected blkid probe failure' >&2
   exit 1
 fi
-! grep -q '^pvcreate\|^vgcreate' "$WORK/auto-blkid-error/commands.log"
+if grep -q '^pvcreate\|^vgcreate' "$WORK/auto-blkid-error/commands.log"; then
+  echo 'FAIL: auto mode wrote a PV/VG after a blkid probe error' >&2
+  exit 1
+fi
 
 # Manual layout accepts an existing pve VG only with no thin pool and free extents.
 make_case manual-existing-vg
 run_setup "$WORK/manual-existing-vg" manual T2_TEST_VG_PRESENT=1 T2_TEST_FREE_EXTENTS=16
-! grep -q '^vgcreate' "$WORK/manual-existing-vg/commands.log"
+if grep -q '^vgcreate' "$WORK/manual-existing-vg/commands.log"; then
+  echo 'FAIL: manual mode recreated an existing VG' >&2
+  exit 1
+fi
 assert_common_setup "$WORK/manual-existing-vg"
 
 # Apple partman-efi may leave the ESP unmounted; only root and /boot are required.
@@ -182,14 +194,20 @@ if run_setup "$WORK/manual-existing-thinpool" manual T2_TEST_VG_PRESENT=1 T2_TES
   echo 'FAIL: manual mode accepted an existing pve/data thin pool' >&2
   exit 1
 fi
-! grep -q '^vgcreate' "$WORK/manual-existing-thinpool/commands.log"
+if grep -q '^vgcreate' "$WORK/manual-existing-thinpool/commands.log"; then
+  echo 'FAIL: manual mode wrote a VG despite an existing thin pool' >&2
+  exit 1
+fi
 
 make_case manual-no-free-extents
 if run_setup "$WORK/manual-no-free-extents" manual T2_TEST_VG_PRESENT=1 T2_TEST_FREE_EXTENTS=0 >/dev/null 2>&1; then
   echo 'FAIL: manual mode accepted pve with no free extents' >&2
   exit 1
 fi
-! grep -q '^vgcreate' "$WORK/manual-no-free-extents/commands.log"
+if grep -q '^vgcreate' "$WORK/manual-no-free-extents/commands.log"; then
+  echo 'FAIL: manual mode wrote a VG with no free extents' >&2
+  exit 1
+fi
 
 # If pve is absent, exactly one unassigned LVM PV is enough to create it.
 make_case manual-one-pv
@@ -197,27 +215,31 @@ run_setup "$WORK/manual-one-pv" manual T2_TEST_UNASSIGNED_PVS='/dev/fakepv |' T2
 grep -Fq 'vgcreate pve /dev/fakepv' "$WORK/manual-one-pv/commands.log"
 assert_common_setup "$WORK/manual-one-pv"
 
-# The legacy linux-image fallback installs the former -t2-pve suffix.
+# Legacy linux-image payloads are rejected; only proxmox-kernel-*-pve-t2 is staged.
 make_case manual-legacy-kernel
 rm -f "$WORK/manual-legacy-kernel/cdrom/t2/debs"/*.deb
 touch "$WORK/manual-legacy-kernel/cdrom/t2/debs/linux-image-6.18.56-t2-pve_6.18.56_amd64.deb"
-run_setup "$WORK/manual-legacy-kernel" manual T2_TEST_UNASSIGNED_PVS='/dev/fakepv |' \
-  T2_TEST_DISK_SIGNATURE=LVM2_member T2_TEST_INSTALLED_KERNELS=6.18.56-t2-pve
-grep -Fq 'update-initramfs -u -k 6.18.56-t2-pve' "$WORK/manual-legacy-kernel/commands.log"
-grep -q 'Validated installed T2 kernel 6.18.56-t2-pve and matching initrd' \
+if run_setup "$WORK/manual-legacy-kernel" manual T2_TEST_UNASSIGNED_PVS='/dev/fakepv |' \
+  T2_TEST_DISK_SIGNATURE=LVM2_member T2_TEST_INSTALLED_KERNELS=6.18.56-t2-pve >/dev/null 2>&1; then
+  echo 'FAIL: manual mode accepted a legacy linux-image payload' >&2
+  exit 1
+fi
+grep -q 'unexpected kernel package in ISO payload: linux-image-6.18.56-t2-pve' \
   "$WORK/manual-legacy-kernel/target/var/log/t2-target-setup.log"
-assert_common_setup "$WORK/manual-legacy-kernel"
 
 # Never guess when more than one supported T2 kernel is present.
 make_case manual-multiple-kernels
 if run_setup "$WORK/manual-multiple-kernels" manual T2_TEST_VG_PRESENT=1 \
-  T2_TEST_INSTALLED_KERNELS='7.0.14-30-pve-t2 6.18.56-t2-pve' >/dev/null 2>&1; then
+  T2_TEST_INSTALLED_KERNELS='7.0.14-30-pve-t2 7.0.14-31-pve-t2' >/dev/null 2>&1; then
   echo 'FAIL: manual mode accepted multiple installed T2 kernels' >&2
   exit 1
 fi
-grep -q 'expected exactly one T2 kernel image.*found 2' \
+grep -q 'expected exactly one PVE T2 kernel image (-pve-t2), found 2' \
   "$WORK/manual-multiple-kernels/target/var/log/t2-target-setup.log"
-! grep -q '^vgcreate' "$WORK/manual-multiple-kernels/commands.log"
+if grep -q '^vgcreate' "$WORK/manual-multiple-kernels/commands.log"; then
+  echo 'FAIL: multiple-kernels case wrote a VG' >&2
+  exit 1
+fi
 
 # Do not use multiple unassigned PVs or overwrite a filesystem signature.
 make_case manual-many-pv
@@ -225,14 +247,20 @@ if run_setup "$WORK/manual-many-pv" manual T2_TEST_UNASSIGNED_PVS=$'/dev/fakepv 
   echo 'FAIL: manual mode accepted multiple unassigned PVs' >&2
   exit 1
 fi
-! grep -q '^vgcreate' "$WORK/manual-many-pv/commands.log"
+if grep -q '^vgcreate' "$WORK/manual-many-pv/commands.log"; then
+  echo 'FAIL: multiple-unassigned-PV case wrote a VG' >&2
+  exit 1
+fi
 
 make_case manual-fs-signature
 if run_setup "$WORK/manual-fs-signature" manual T2_TEST_UNASSIGNED_PVS='/dev/fakepv |' T2_TEST_DISK_SIGNATURE=ext4 >/dev/null 2>&1; then
   echo 'FAIL: manual mode accepted a filesystem signature on its candidate PV' >&2
   exit 1
 fi
-! grep -q '^vgcreate' "$WORK/manual-fs-signature/commands.log"
+if grep -q '^vgcreate' "$WORK/manual-fs-signature/commands.log"; then
+  echo 'FAIL: filesystem-signature case wrote a VG' >&2
+  exit 1
+fi
 
 make_case manual-bad-layout
 awk -v wanted="$WORK/manual-bad-layout/target/boot" '$2 != wanted' \
@@ -242,7 +270,10 @@ if run_setup "$WORK/manual-bad-layout" manual \
   echo 'FAIL: manual mode accepted a target without /target/boot mounted' >&2
   exit 1
 fi
-! grep -q '^vgcreate' "$WORK/manual-bad-layout/commands.log"
+if grep -q '^vgcreate' "$WORK/manual-bad-layout/commands.log"; then
+  echo 'FAIL: missing-/boot case wrote a VG' >&2
+  exit 1
+fi
 grep -q 'required target mount is missing: .*/target/boot' \
   "$WORK/manual-bad-layout/target/var/log/t2-target-setup.log"
 

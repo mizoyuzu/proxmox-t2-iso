@@ -151,7 +151,7 @@ set -- "$DEB_DIR"/*.deb
 [ -f "$1" ] || fail "no kernel image deb found in $DEB_DIR."
 [ "$#" -eq 1 ] || fail "expected one kernel image deb in $DEB_DIR, found $#; remaster must stage only the image package."
 case "${1##*/}" in
-  proxmox-kernel-*-pve-t2_*.deb|linux-image-*.deb) ;;
+  proxmox-kernel-*-pve-t2_*.deb) ;;
   *) fail "unexpected kernel package in ISO payload: ${1##*/}" ;;
 esac
 mkdir -p "$STAGING_DIR"
