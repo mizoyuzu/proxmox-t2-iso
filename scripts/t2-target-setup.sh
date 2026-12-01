@@ -161,12 +161,12 @@ log "Installing kernel package ${1##*/}."
 
 kernel_count=0
 KERNEL_IMAGE=
-for kernel_image in "$TARGET"/boot/vmlinuz-*-pve-t2 "$TARGET"/boot/vmlinuz-*-t2-pve; do
+for kernel_image in "$TARGET"/boot/vmlinuz-*-pve-t2; do
   [ -f "$kernel_image" ] || continue
   kernel_count=$((kernel_count + 1))
   KERNEL_IMAGE=$kernel_image
 done
-[ "$kernel_count" -eq 1 ] || fail "expected exactly one T2 kernel image (-pve-t2 or legacy -t2-pve), found $kernel_count."
+[ "$kernel_count" -eq 1 ] || fail "expected exactly one PVE T2 kernel image (-pve-t2), found $kernel_count."
 KVER=${KERNEL_IMAGE##*/vmlinuz-}
 
 initrd_count=0
