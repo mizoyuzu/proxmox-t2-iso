@@ -95,6 +95,8 @@ if ! xorriso -osirrox on -indev "$iso" -extract / "$tree" >"$work/xorriso.log" 2
   cat "$work/xorriso.log" >&2
   fail 'xorriso could not extract the ISO filesystem'
 fi
+# xorriso restores the ISO's read-only modes; make the tree removable again.
+chmod -R u+w "$tree"
 
 vmlinuz="$tree/install.amd/vmlinuz"
 [[ -f "$vmlinuz" ]] || fail 'ISO is missing /install.amd/vmlinuz'
