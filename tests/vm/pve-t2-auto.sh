@@ -216,9 +216,13 @@ fi
 # single interactive session so the password driver sees exactly one prompt.
 probe_elapsed=0
 while :; do
+  probe_rc=0
   probe_out=$(ssh -p "$ssh_port" -o BatchMode=yes -o ConnectTimeout=5 \
     -o StrictHostKeyChecking=accept-new -o "UserKnownHostsFile=$workdir/known_hosts" \
-    -o GlobalKnownHostsFile=/dev/null root@127.0.0.1 true 2>&1 || true)
+    -o GlobalKnownHostsFile=/dev/null root@127.0.0.1 true 2>&1) || probe_rc=$?
+  if (( probe_rc == 0 )); then
+    break
+  fi
   case "$probe_out" in
     *"Permission denied"*|*password*) break ;;
   esac
@@ -250,7 +254,7 @@ if [[ "$mode" == boot1 ]]; then
   guest_rc=1
   for ((try = 1; try <= 10; try++)); do
     guest_rc=0
-    timeout 2400 ssh "${ssh_opts[@]}" root@127.0.0.1 'bash -s -- boot1' <<'GUEST' || guest_rc=$?
+    timeout --foreground 2400 ssh "${ssh_opts[@]}" root@127.0.0.1 'bash -s -- boot1' <<'GUEST' || guest_rc=$?
 set -Eeuo pipefail
 [[ "$1" == boot1 ]]
 echo 'Waiting for /var/lib/first-boot-proxmox.done (up to 60 minutes, matching TimeoutStartSec)...'
@@ -298,7 +302,7 @@ else
   guest_rc=1
   for ((try = 1; try <= 10; try++)); do
     guest_rc=0
-    timeout 900 ssh "${ssh_opts[@]}" root@127.0.0.1 'bash -s -- boot2' <<'GUEST' || guest_rc=$?
+    timeout --foreground 900 ssh "${ssh_opts[@]}" root@127.0.0.1 'bash -s -- boot2' <<'GUEST' || guest_rc=$?
 set -Eeuo pipefail
 [[ "$1" == boot2 ]]
 kernel=$(uname -r)

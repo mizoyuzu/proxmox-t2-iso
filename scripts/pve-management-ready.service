@@ -7,7 +7,7 @@ ConditionPathExists=/var/lib/first-boot-proxmox.status
 StartLimitIntervalSec=0
 
 [Service]
-# Type=oneshot forbids Restart=, so retry-on-failure needs a process service.
+# RemainAfterExit keeps a passed check active; Restart= retries failures.
 Type=simple
 RemainAfterExit=yes
 ExecStart=/usr/local/sbin/verify-pve-management-ready.sh

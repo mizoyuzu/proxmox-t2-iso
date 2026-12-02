@@ -10,7 +10,7 @@ fail() {
 
 ready="$ROOT/scripts/pve-management-ready.service"
 grep -Fxq 'Type=simple' "$ready" ||
-  fail 'pve-management-ready.service must use Type=simple so Restart= can retry failed checks'
+  fail 'pve-management-ready.service must use Type=simple'
 grep -Fxq 'Restart=on-failure' "$ready" ||
   fail 'pve-management-ready.service must retry failed readiness checks'
 grep -Fxq 'RestartSec=30s' "$ready" ||
@@ -22,11 +22,12 @@ grep -Fxq 'ConditionPathExists=/var/lib/first-boot-proxmox.done' "$ready" ||
 grep -Fxq 'ConditionPathExists=/var/lib/first-boot-proxmox.status' "$ready" ||
   fail 'pve-management-ready.service must require the first-boot status file'
 
-# systemd refuses to load a unit that sets Restart= on Type=oneshot; guard the pair.
+# systemd rejects Restart=always and Restart=on-success on Type=oneshot;
+# Restart=on-failure is permitted (systemd v257+), so allow it.
 for unit in "$ready" "$ROOT/scripts/first-boot-proxmox.service"; do
   unit_type=$(sed -n 's/^Type=//p' "$unit" | head -n 1)
   unit_restart=$(sed -n 's/^Restart=//p' "$unit" | head -n 1)
-  if [[ $unit_type == oneshot && -n $unit_restart && $unit_restart != no ]]; then
+  if [[ $unit_type == oneshot && $unit_restart =~ ^(always|on-success)$ ]]; then
     fail "$(basename -- "$unit"): Type=oneshot does not allow Restart=$unit_restart"
   fi
 done
