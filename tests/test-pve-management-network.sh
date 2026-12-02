@@ -27,6 +27,9 @@ cat > "$BIN/ifquery" <<'EOF'
 set -euo pipefail
 root=${PVE_NETWORK_TEST_ROOT:?}
 printf '%s\n' "$*" >> "$root/ifquery.log"
+if [[ ${PVE_TEST_IFQUERY_POST_FAIL:-0} == 1 && ${1:-} != -i ]]; then
+  exit 1
+fi
 case "${1:-}" in
   -i)
     file=${2:?}; iface=${3:?}
@@ -58,8 +61,10 @@ new_root() {
 }
 
 run_configure() {
-  env PATH="$BIN:$PATH" PVE_NETWORK_TEST_ROOT="$1" PVE_TEST_ROUTE_DEV="$2" PVE_TEST_ROUTE_IP="$3" \
-    PVE_IP_BIN="$BIN/ip" PVE_IFQUERY_BIN="$BIN/ifquery" "$ROOT/scripts/configure-pve-network.sh"
+  local root=$1 dev=$2 ip=$3
+  shift 3
+  env PATH="$BIN:$PATH" PVE_NETWORK_TEST_ROOT="$root" PVE_TEST_ROUTE_DEV="$dev" PVE_TEST_ROUTE_IP="$ip" \
+    PVE_IP_BIN="$BIN/ip" PVE_IFQUERY_BIN="$BIN/ifquery" "$@" "$ROOT/scripts/configure-pve-network.sh"
 }
 
 # Two NICs are present; select the one owning the usable default route.
@@ -120,6 +125,37 @@ run_configure "$TEST_ROOT/legacy" enp2s0 192.0.2.25 >/dev/null
 grep -Fxq '    hwaddress ether 02:00:00:00:00:02' "$TEST_ROOT/legacy/etc/network/interfaces"
 test ! -e "$TEST_ROOT/legacy/etc/network/interfaces.d/vmbr0"
 test -f "$TEST_ROOT/legacy/etc/network/interfaces.d-vmbr0.first-boot-proxmox.bak"
+
+# A legacy file that also defines other interfaces must not be migrated away,
+# because the generated candidate would recreate only vmbr0.
+new_root legacy-extra
+printf 'auto vmbr0\niface vmbr0 inet dhcp\n    bridge-ports enp2s0\n    bridge-stp off\n    bridge-fd 0\n\nauto vmbr1\niface vmbr1 inet static\n    address 198.51.100.2/24\n' > "$TEST_ROOT/legacy-extra/etc/network/interfaces.d/vmbr0"
+cp "$TEST_ROOT/legacy-extra/etc/network/interfaces" "$TEST_ROOT/legacy-extra/before"
+if run_configure "$TEST_ROOT/legacy-extra" enp2s0 192.0.2.25 >/dev/null 2>&1; then
+  printf 'FAIL: migrated a legacy bridge file with extra interface definitions.\n' >&2
+  exit 1
+fi
+cmp -s "$TEST_ROOT/legacy-extra/before" "$TEST_ROOT/legacy-extra/etc/network/interfaces"
+test -f "$TEST_ROOT/legacy-extra/etc/network/interfaces.d/vmbr0"
+test ! -e "$TEST_ROOT/legacy-extra/etc/network/interfaces.d-vmbr0.first-boot-proxmox.bak"
+
+# A failed replacement restores this attempt's input, not a stale historical
+# backup that predates an operator edit.
+new_root rollback
+run_configure "$TEST_ROOT/rollback" enp2s0 192.0.2.25 >/dev/null
+cp "$TEST_ROOT/rollback/etc/network/interfaces.first-boot-proxmox.bak" "$TEST_ROOT/rollback/historical.bak"
+printf '\n# operator edit after the historical backup\n' >> "$TEST_ROOT/rollback/etc/network/interfaces"
+cp "$TEST_ROOT/rollback/etc/network/interfaces" "$TEST_ROOT/rollback/expected"
+if run_configure "$TEST_ROOT/rollback" enp2s0 192.0.2.25 PVE_TEST_IFQUERY_POST_FAIL=1 >/dev/null 2>&1; then
+  printf 'FAIL: accepted a replacement whose vmbr0 could not be reread.\n' >&2
+  exit 1
+fi
+cmp -s "$TEST_ROOT/rollback/expected" "$TEST_ROOT/rollback/etc/network/interfaces"
+cmp -s "$TEST_ROOT/rollback/historical.bak" "$TEST_ROOT/rollback/etc/network/interfaces.first-boot-proxmox.bak"
+if compgen -G "$TEST_ROOT/rollback/etc/network/interfaces.rollback.*" >/dev/null; then
+  printf 'FAIL: the pre-replacement snapshot was not removed after rollback.\n' >&2
+  exit 1
+fi
 
 # A configured custom bridge and the internal T2 NCM interface fail safely.
 new_root custom

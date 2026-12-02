@@ -130,6 +130,21 @@ bridge_mac() {
   [[ $mac =~ ^([[:xdigit:]]{2}:){5}[[:xdigit:]]{2}$ ]] && printf '%s\n' "$mac"
 }
 
+# The old script wrote this file with only the vmbr0 stanza. Migration moves the
+# whole file out of interfaces.d, so refuse any file that defines more than the
+# generated stanza; otherwise unrelated interfaces (e.g. vmbr1) would vanish.
+legacy_bridge_is_exclusive() {
+  local file=$1
+  awk '
+    /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
+    $1 == "auto" && $2 == "vmbr0" && NF == 2 { next }
+    $1 == "iface" && $2 == "vmbr0" && NF == 4 { in_vmbr=1; next }
+    in_vmbr && /^[[:space:]]/ { next }
+    { bad=1 }
+    END { exit bad }
+  ' "$file"
+}
+
 nic_stanza_is_safe() {
   local nic=$1
   awk -v nic="$nic" '
@@ -191,12 +206,12 @@ write_candidate() {
 }
 
 rollback_replaced_interfaces() {
-  local reason=$1 pending_stage=$2 pending_backup=$3 migrate_old=$4
+  local reason=$1 pending_stage=$2 pending_backup=$3 migrate_old=$4 attempt_backup=$5
   local restore_tmp='' rollback_errors=''
 
-  if [[ -f $BACKUP_FILE ]]; then
+  if [[ -f $attempt_backup ]]; then
     if restore_tmp=$(mktemp "${NETWORK_DIR}/interfaces.restore.XXXXXX"); then
-      if ! cp -a -- "$BACKUP_FILE" "$restore_tmp" || ! mv -f -- "$restore_tmp" "$INTERFACES_FILE"; then
+      if ! cp -a -- "$attempt_backup" "$restore_tmp" || ! mv -f -- "$restore_tmp" "$INTERFACES_FILE"; then
         rm -f -- "$restore_tmp"
         rollback_errors+=' main interfaces restore failed;'
       fi
@@ -204,7 +219,7 @@ rollback_replaced_interfaces() {
       rollback_errors+=' could not create main interfaces restore temp;'
     fi
   else
-    rollback_errors+=' original interfaces backup is missing;'
+    rollback_errors+=' pre-replacement interfaces snapshot is missing;'
   fi
 
   if [[ -n $pending_backup && -e $pending_backup ]]; then
@@ -225,9 +240,12 @@ rollback_replaced_interfaces() {
 
   [[ -z $pending_stage ]] || rm -f -- "$pending_stage"
   if [[ -n $rollback_errors ]]; then
+    [[ -z $attempt_backup ]] ||
+      rollback_errors+=" pre-replacement snapshot kept at ${attempt_backup};"
     die "$reason Rollback was incomplete:${rollback_errors}"
   fi
-  die "$reason Restored ${INTERFACES_FILE} from ${BACKUP_FILE}."
+  [[ -z $attempt_backup ]] || rm -f -- "$attempt_backup"
+  die "$reason Restored ${INTERFACES_FILE} from its pre-replacement snapshot."
 }
 
 main() {
@@ -238,7 +256,7 @@ main() {
     return 0
   fi
   local main_has_vmbr0=0 migrate_old=0 mac candidate conflict_file
-  local pending_existed=0 pending_stage='' pending_backup='' grep_rc
+  local pending_existed=0 pending_stage='' pending_backup='' attempt_backup='' grep_rc
 
   # ifupdown2/PVE may leave a pending interfaces.new snapshot for
   # pvenetcommit. Do not overwrite a hand-authored pending bridge stanza.
@@ -266,8 +284,10 @@ main() {
     bridge_is_compatible "$INTERFACES_FILE" "$SELECTED_NIC" ||
       die 'an existing vmbr0 stanza is not the expected one-port DHCP bridge; leaving it unchanged.'
   elif [[ -f $OLD_BRIDGE_FILE ]]; then
-    bridge_is_compatible "$OLD_BRIDGE_FILE" "$SELECTED_NIC" 1 ||
+    if ! bridge_is_compatible "$OLD_BRIDGE_FILE" "$SELECTED_NIC" 1 ||
+       ! legacy_bridge_is_exclusive "$OLD_BRIDGE_FILE"; then
       die "${OLD_BRIDGE_FILE} is not the exact previously generated DHCP bridge; leaving it unchanged."
+    fi
     [[ ! -e $OLD_BRIDGE_BACKUP ]] || die "old bridge file backup already exists: ${OLD_BRIDGE_BACKUP}."
     migrate_old=1
   fi
@@ -312,8 +332,20 @@ main() {
     die 'ifquery rejected the candidate vmbr0 stanza; /etc/network/interfaces was not changed.'
   fi
 
-  if ! mv -f -- "$candidate" "$INTERFACES_FILE"; then
+  # BACKUP_FILE is the historical original backup and may predate operator
+  # edits, so snapshot the current file for this attempt and roll back to it.
+  if ! attempt_backup=$(mktemp "${NETWORK_DIR}/interfaces.rollback.XXXXXX") ||
+     ! cp -a -- "$INTERFACES_FILE" "$attempt_backup"; then
+    [[ -z $attempt_backup ]] || rm -f -- "$attempt_backup"
     rm -f -- "$candidate" "$pending_stage" "$pending_backup"
+    if (( migrate_old )) && ! mv -f -- "$OLD_BRIDGE_BACKUP" "$OLD_BRIDGE_FILE"; then
+      die "could not snapshot ${INTERFACES_FILE} before replacing it; restoring ${OLD_BRIDGE_FILE} also failed."
+    fi
+    die "could not snapshot ${INTERFACES_FILE} before replacing it; it was not changed."
+  fi
+
+  if ! mv -f -- "$candidate" "$INTERFACES_FILE"; then
+    rm -f -- "$candidate" "$pending_stage" "$pending_backup" "$attempt_backup"
     if (( migrate_old )) && ! mv -f -- "$OLD_BRIDGE_BACKUP" "$OLD_BRIDGE_FILE"; then
       die "could not replace ${INTERFACES_FILE}; restoring ${OLD_BRIDGE_FILE} also failed."
     fi
@@ -321,26 +353,27 @@ main() {
   fi
 
   if ! "$IFQUERY_BIN" vmbr0 >&2 || ! "$IFQUERY_BIN" --list | grep -Fxq vmbr0; then
-    rollback_replaced_interfaces 'ifquery could not reread vmbr0.' "$pending_stage" "$pending_backup" "$migrate_old"
+    rollback_replaced_interfaces 'ifquery could not reread vmbr0.' "$pending_stage" "$pending_backup" "$migrate_old" "$attempt_backup"
   fi
 
   if (( pending_existed )); then
     if ! mv -f -- "$pending_stage" "$PENDING_FILE"; then
-      rollback_replaced_interfaces "could not install synchronized ${PENDING_FILE}." "$pending_stage" "$pending_backup" "$migrate_old"
+      rollback_replaced_interfaces "could not install synchronized ${PENDING_FILE}." "$pending_stage" "$pending_backup" "$migrate_old" "$attempt_backup"
     fi
     if ! cmp -s -- "$INTERFACES_FILE" "$PENDING_FILE"; then
-      rollback_replaced_interfaces "${PENDING_FILE} does not match the staged ${INTERFACES_FILE}." "$pending_stage" "$pending_backup" "$migrate_old"
+      rollback_replaced_interfaces "${PENDING_FILE} does not match the staged ${INTERFACES_FILE}." "$pending_stage" "$pending_backup" "$migrate_old" "$attempt_backup"
     fi
   fi
 
   if ! log "PVE-managed vmbr0 uses ${SELECTED_NIC} (routed IPv4 ${SELECTED_IP}); it will activate at the next reboot."; then
-    rollback_replaced_interfaces 'could not report the successful network stage.' "$pending_stage" "$pending_backup" "$migrate_old"
+    rollback_replaced_interfaces 'could not report the successful network stage.' "$pending_stage" "$pending_backup" "$migrate_old" "$attempt_backup"
   fi
   if ! printf '%s %s\n' "$SELECTED_NIC" "$SELECTED_IP"; then
-    rollback_replaced_interfaces 'could not report the successful network stage.' "$pending_stage" "$pending_backup" "$migrate_old"
+    rollback_replaced_interfaces 'could not report the successful network stage.' "$pending_stage" "$pending_backup" "$migrate_old" "$attempt_backup"
   fi
 
   [[ -z $pending_backup ]] || rm -f -- "$pending_backup" || true
+  [[ -z $attempt_backup ]] || rm -f -- "$attempt_backup" || true
 }
 
 main "$@"

@@ -294,7 +294,7 @@ HTTPS の検査は local endpoint の到達性を確認します。`curl -k` は
 
 ```sh
 ISO=/path/to/debian-13-t2-proxmox.iso
-WORKDIR=/tmp/pve-t2-auto-plan-b
+WORKDIR=/tmp/pve-t2-auto.plan-b
 
 # Boot 0: 64 GiB GPT image を作成。p1=既存 ESP 200 MiB、p2=既存 Linux 8 GiB。
 # 両方に DRYRUN marker を作成し、残りを自動インストールの空き領域にする。
@@ -328,7 +328,7 @@ tests/vm/pve-t2-auto.sh stop --workdir "$WORKDIR"
 
 ```sh
 ISO=/path/to/debian-13-t2-proxmox.iso
-WORKDIR=/tmp/pve-t2-auto-manual
+WORKDIR=/tmp/pve-t2-auto.manual
 DISK="$WORKDIR/disk.raw"
 OVMF_CODE=/usr/share/OVMF/OVMF_CODE_4M.fd
 OVMF_VARS_TEMPLATE=/usr/share/OVMF/OVMF_VARS_4M.fd
