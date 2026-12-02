@@ -337,7 +337,10 @@ while :; do
   sleep 5
 done
 echo 'PASS: SSH and core PVE services are active.'
-bridge_addr=$(ip -4 -o addr show dev vmbr0 scope global)
+if ! bridge_addr=$(ip -4 -o addr show dev vmbr0 scope global); then
+  echo 'FAIL: vmbr0 does not exist at boot2 (staged PVE network was not applied).' >&2
+  exit 1
+fi
 [[ -n "$bridge_addr" ]] || { echo 'FAIL: vmbr0 has no global IPv4 address' >&2; exit 1; }
 printf '%s\n' "$bridge_addr"
 ifquery --list | grep -Fx vmbr0 >/dev/null
