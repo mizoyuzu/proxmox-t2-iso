@@ -95,7 +95,7 @@ GitHub Actions の `build-iso` は `FIRMWARE_DIR` 未設定で実行され、フ
 - Proxmox VE の `pve-no-subscription` リポジトリと署名鍵を設定し、`proxmox-ve`、`postfix`、`open-iscsi`、`chrony`、`ifupdown2` を導入。`pve-manager` が作る標準の `pve-enterprise.sources` stanza は初回 apt 更新前とパッケージ導入後に無効化します。無関係な apt source と旧式の `.list` ファイルは変更しません。
 - VG `pve` の存在を必須確認し、その空き extents の 100% から thin pool `pve/data` を作成して `local-lvm` として登録。
 - インストール済み T2 カーネルを GRUB のバージョン別 ID path `gnulinux-advanced-<bootid>>gnulinux-<version>-advanced-<bootid>` でデフォルト固定し、`GRUB_TIMEOUT=10` に設定します。ネットワーク/APT より前に一度固定し、全 package operation 後に再確認します。stock PVE kernel は GRUB から手動選択できます。削除対象は Debian の `linux-image-amd64` メタパッケージのみ。
-- IPv4 default route に対応する有線 NIC を使う `vmbr0` 設定を `/etc/network/interfaces` に stage し、Proxmox 関連サービスと SSH を enable。
+- IPv4 default route に対応する有線 NIC を使う `vmbr0` 設定を `/etc/network/interfaces` に stage し、Proxmox 関連サービスと SSH を enable。既存の `/etc/network/interfaces.new` も同期し、`pvenetcommit` が stale snapshot で bridge 設定を戻さないようにします。
 
 初回起動スクリプトは自動で再起動しません。処理ログは `/var/log/first-boot-proxmox.log` に記録されます。
 

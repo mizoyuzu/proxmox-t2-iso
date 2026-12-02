@@ -317,22 +317,52 @@ else
 fi
 modinfo zfs >/dev/null
 echo 'PASS: modinfo zfs'
-for service in ssh pve-cluster pvedaemon pveproxy pvestatd; do
-  systemctl is-active --quiet "$service" || { echo "FAIL: service is not active: $service" >&2; exit 1; }
+services=(ssh pve-cluster pvedaemon pveproxy pvestatd)
+service_deadline=$((SECONDS + 300))
+while :; do
+  inactive_services=()
+  for service in "${services[@]}"; do
+    systemctl is-active --quiet "$service" || inactive_services+=("$service")
+  done
+  ((${#inactive_services[@]} == 0)) && break
+  if (( SECONDS >= service_deadline )); then
+    for service in "${inactive_services[@]}"; do
+      echo "FAIL: service did not become active within 300 seconds: $service" >&2
+      systemctl status "$service" --no-pager || true
+      journalctl -u "$service" --no-pager -n 50 || true
+    done
+    echo 'FAIL: timed out waiting for SSH and core PVE services to become active.' >&2
+    exit 1
+  fi
+  sleep 5
 done
 echo 'PASS: SSH and core PVE services are active.'
-bridge_addr=$(ip -4 -o addr show dev vmbr0 scope global)
+if ! bridge_addr=$(ip -4 -o addr show dev vmbr0 scope global); then
+  echo 'FAIL: vmbr0 does not exist at boot2 (staged PVE network was not applied).' >&2
+  exit 1
+fi
 [[ -n "$bridge_addr" ]] || { echo 'FAIL: vmbr0 has no global IPv4 address' >&2; exit 1; }
 printf '%s\n' "$bridge_addr"
 ifquery --list | grep -Fx vmbr0 >/dev/null
 echo 'PASS: vmbr0 is configured and has a global IPv4 address.'
-curl -kfsS -o /dev/null https://127.0.0.1:8006/
+web_deadline=$((SECONDS + 60))
+while ! curl -kfsS -o /dev/null https://127.0.0.1:8006/ 2>/dev/null; do
+  if (( SECONDS >= web_deadline )); then
+    echo 'FAIL: guest Web UI endpoint did not respond on HTTPS/8006 within 60 seconds.' >&2
+    exit 1
+  fi
+  sleep 5
+done
 echo 'PASS: guest Web UI endpoint responds on HTTPS/8006.'
 pvesm status
-pvesm status | awk '$1 == "local-lvm" && $3 == "active" { found=1 } END { exit !found }' || {
-  echo 'FAIL: local-lvm is not active in pvesm status' >&2
-  exit 1
-}
+storage_deadline=$((SECONDS + 60))
+while ! pvesm status | awk '$1 == "local-lvm" && $3 == "active" { found=1 } END { exit !found }'; do
+  if (( SECONDS >= storage_deadline )); then
+    echo 'FAIL: local-lvm is not active in pvesm status' >&2
+    exit 1
+  fi
+  sleep 5
+done
 echo 'PASS: local-lvm is active.'
 exit 0
 GUEST

@@ -7,6 +7,7 @@ readonly ROOT=${PVE_NETWORK_TEST_ROOT:-}
 readonly NET_CLASS="${ROOT}/sys/class/net"
 readonly NETWORK_DIR="${ROOT}/etc/network"
 readonly INTERFACES_FILE="${NETWORK_DIR}/interfaces"
+readonly PENDING_FILE="${NETWORK_DIR}/interfaces.new"
 readonly INTERFACES_D="${NETWORK_DIR}/interfaces.d"
 readonly BACKUP_FILE="${NETWORK_DIR}/interfaces.first-boot-proxmox.bak"
 readonly OLD_BRIDGE_FILE="${INTERFACES_D}/vmbr0"
@@ -189,6 +190,46 @@ write_candidate() {
   fi
 }
 
+rollback_replaced_interfaces() {
+  local reason=$1 pending_stage=$2 pending_backup=$3 migrate_old=$4
+  local restore_tmp='' rollback_errors=''
+
+  if [[ -f $BACKUP_FILE ]]; then
+    if restore_tmp=$(mktemp "${NETWORK_DIR}/interfaces.restore.XXXXXX"); then
+      if ! cp -a -- "$BACKUP_FILE" "$restore_tmp" || ! mv -f -- "$restore_tmp" "$INTERFACES_FILE"; then
+        rm -f -- "$restore_tmp"
+        rollback_errors+=' main interfaces restore failed;'
+      fi
+    else
+      rollback_errors+=' could not create main interfaces restore temp;'
+    fi
+  else
+    rollback_errors+=' original interfaces backup is missing;'
+  fi
+
+  if [[ -n $pending_backup && -e $pending_backup ]]; then
+    if ! mv -f -- "$pending_backup" "$PENDING_FILE"; then
+      rollback_errors+=' pending interfaces restore failed;'
+    fi
+  fi
+
+  if (( migrate_old )); then
+    if [[ -e $OLD_BRIDGE_BACKUP ]]; then
+      if ! mv -f -- "$OLD_BRIDGE_BACKUP" "$OLD_BRIDGE_FILE"; then
+        rollback_errors+=' old interfaces.d vmbr0 restore failed;'
+      fi
+    else
+      rollback_errors+=' old interfaces.d vmbr0 backup is missing;'
+    fi
+  fi
+
+  [[ -z $pending_stage ]] || rm -f -- "$pending_stage"
+  if [[ -n $rollback_errors ]]; then
+    die "$reason Rollback was incomplete:${rollback_errors}"
+  fi
+  die "$reason Restored ${INTERFACES_FILE} from ${BACKUP_FILE}."
+}
+
 main() {
   [[ -f $INTERFACES_FILE ]] || die "${INTERFACES_FILE} is missing; cannot safely configure vmbr0."
   selected_route
@@ -197,6 +238,21 @@ main() {
     return 0
   fi
   local main_has_vmbr0=0 migrate_old=0 mac candidate conflict_file
+  local pending_existed=0 pending_stage='' pending_backup='' grep_rc
+
+  # ifupdown2/PVE may leave a pending interfaces.new snapshot for
+  # pvenetcommit. Do not overwrite a hand-authored pending bridge stanza.
+  if [[ -e $PENDING_FILE || -L $PENDING_FILE ]]; then
+    [[ -f $PENDING_FILE ]] || die "${PENDING_FILE} exists but is not a regular file; refusing to stage vmbr0."
+    if grep -Eq '^[[:space:]]*iface[[:space:]]+vmbr0([[:space:]]|$)' "$PENDING_FILE"; then
+      die "${PENDING_FILE} contains an iface vmbr0 stanza; reconcile hand-authored pending changes before staging vmbr0."
+    else
+      grep_rc=$?
+      (( grep_rc == 1 )) || die "could not inspect ${PENDING_FILE}; refusing to stage vmbr0."
+    fi
+    pending_existed=1
+  fi
+
   nic_stanza_is_safe "$SELECTED_NIC" || die "${SELECTED_NIC} has a custom non-DHCP address configuration; refusing to bridge it."
   if conflict_file=$(nic_has_interfaces_d_stanza "$SELECTED_NIC"); then
     die "${conflict_file} defines ${SELECTED_NIC}; reconcile or remove that interfaces.d stanza before creating vmbr0."
@@ -224,30 +280,67 @@ main() {
   chmod --reference="$INTERFACES_FILE" "$candidate"
   chown --reference="$INTERFACES_FILE" "$candidate"
 
+  if (( pending_existed )); then
+    if ! pending_stage=$(mktemp "${NETWORK_DIR}/interfaces.new.stage.XXXXXX"); then
+      rm -f -- "$candidate"
+      die "could not create a staged ${PENDING_FILE} temporary file."
+    fi
+    if ! pending_backup=$(mktemp "${NETWORK_DIR}/interfaces.new.rollback.XXXXXX"); then
+      rm -f -- "$candidate" "$pending_stage"
+      die "could not create a ${PENDING_FILE} rollback snapshot."
+    fi
+    if ! cp -a -- "$PENDING_FILE" "$pending_backup" ||
+       ! cp -- "$candidate" "$pending_stage" ||
+       ! chmod --reference="$PENDING_FILE" "$pending_stage" ||
+       ! chown --reference="$PENDING_FILE" "$pending_stage"; then
+      rm -f -- "$candidate" "$pending_stage" "$pending_backup"
+      die "could not prepare an atomic synchronized ${PENDING_FILE}."
+    fi
+  fi
+
   # Move the old source-directory stanza out of its wildcard before parsing the
   # main-file candidate, so ifquery sees one bridge definition.
-  if (( migrate_old )); then mv -- "$OLD_BRIDGE_FILE" "$OLD_BRIDGE_BACKUP"; fi
+  if (( migrate_old )) && ! mv -- "$OLD_BRIDGE_FILE" "$OLD_BRIDGE_BACKUP"; then
+    rm -f -- "$candidate" "$pending_stage" "$pending_backup"
+    die "could not move the old ${OLD_BRIDGE_FILE} out of interfaces.d."
+  fi
   if ! "$IFQUERY_BIN" -i "$candidate" vmbr0 >&2; then
-    rm -f "$candidate"
-    if (( migrate_old )); then mv -- "$OLD_BRIDGE_BACKUP" "$OLD_BRIDGE_FILE"; fi
+    rm -f -- "$candidate" "$pending_stage" "$pending_backup"
+    if (( migrate_old )) && ! mv -- "$OLD_BRIDGE_BACKUP" "$OLD_BRIDGE_FILE"; then
+      die "ifquery rejected the candidate vmbr0 stanza and ${OLD_BRIDGE_FILE} could not be restored."
+    fi
     die 'ifquery rejected the candidate vmbr0 stanza; /etc/network/interfaces was not changed.'
   fi
-  mv -f -- "$candidate" "$INTERFACES_FILE"
-  if ! "$IFQUERY_BIN" vmbr0 >&2 || ! "$IFQUERY_BIN" --list | grep -Fxq vmbr0; then
-    local restore_tmp
-    restore_tmp=$(mktemp "${NETWORK_DIR}/interfaces.restore.XXXXXX") ||
-      die "ifquery could not reread vmbr0; unable to stage restore from ${BACKUP_FILE}."
-    if ! cp -a -- "$BACKUP_FILE" "$restore_tmp" || ! mv -f -- "$restore_tmp" "$INTERFACES_FILE"; then
-      rm -f -- "$restore_tmp"
-      die "ifquery could not reread vmbr0; restore failed, original backup remains at ${BACKUP_FILE}."
-    fi
+
+  if ! mv -f -- "$candidate" "$INTERFACES_FILE"; then
+    rm -f -- "$candidate" "$pending_stage" "$pending_backup"
     if (( migrate_old )) && ! mv -f -- "$OLD_BRIDGE_BACKUP" "$OLD_BRIDGE_FILE"; then
-      die "ifquery could not reread vmbr0; /etc/network/interfaces was restored, but the old bridge file remains at ${OLD_BRIDGE_BACKUP}."
+      die "could not replace ${INTERFACES_FILE}; restoring ${OLD_BRIDGE_FILE} also failed."
     fi
-    die "ifquery could not reread vmbr0; restored ${INTERFACES_FILE} from ${BACKUP_FILE}."
+    die "could not replace ${INTERFACES_FILE}; the original main file was not changed."
   fi
-  log "PVE-managed vmbr0 uses ${SELECTED_NIC} (routed IPv4 ${SELECTED_IP}); it will activate at the next reboot."
-  printf '%s %s\n' "$SELECTED_NIC" "$SELECTED_IP"
+
+  if ! "$IFQUERY_BIN" vmbr0 >&2 || ! "$IFQUERY_BIN" --list | grep -Fxq vmbr0; then
+    rollback_replaced_interfaces 'ifquery could not reread vmbr0.' "$pending_stage" "$pending_backup" "$migrate_old"
+  fi
+
+  if (( pending_existed )); then
+    if ! mv -f -- "$pending_stage" "$PENDING_FILE"; then
+      rollback_replaced_interfaces "could not install synchronized ${PENDING_FILE}." "$pending_stage" "$pending_backup" "$migrate_old"
+    fi
+    if ! cmp -s -- "$INTERFACES_FILE" "$PENDING_FILE"; then
+      rollback_replaced_interfaces "${PENDING_FILE} does not match the staged ${INTERFACES_FILE}." "$pending_stage" "$pending_backup" "$migrate_old"
+    fi
+  fi
+
+  if ! log "PVE-managed vmbr0 uses ${SELECTED_NIC} (routed IPv4 ${SELECTED_IP}); it will activate at the next reboot."; then
+    rollback_replaced_interfaces 'could not report the successful network stage.' "$pending_stage" "$pending_backup" "$migrate_old"
+  fi
+  if ! printf '%s %s\n' "$SELECTED_NIC" "$SELECTED_IP"; then
+    rollback_replaced_interfaces 'could not report the successful network stage.' "$pending_stage" "$pending_backup" "$migrate_old"
+  fi
+
+  [[ -z $pending_backup ]] || rm -f -- "$pending_backup" || true
 }
 
 main "$@"
