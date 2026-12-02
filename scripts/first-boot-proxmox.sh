@@ -380,7 +380,12 @@ if [[ ! -x "$DISABLE_PVE_ENTERPRISE_SOURCE" ]]; then
 fi
 "$DISABLE_PVE_ENTERPRISE_SOURCE"
 
+# Start from fresh package lists: an interrupted apt run (power loss during
+# first boot) can leave torn index files that apt-get update reports as
+# current while packages appear missing.
+rm -rf /var/lib/apt/lists/*
 apt-get update
+
 packages=(proxmox-ve postfix open-iscsi chrony ifupdown2)
 packages_missing=0
 for package in "${packages[@]}"; do

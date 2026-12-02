@@ -41,8 +41,15 @@ jobs:
           iso="$(printf '%s\n' "$sha_sums" | grep -o 'debian-[0-9.]*-amd64-netinst.iso' | sed -n '1p')"
           test -n "$iso"
           echo "ISO: $iso"
+          # Match the exact manifest filename: a substring hit (such as a
+          # .zsync companion entry) must not make sha256sum -c check another file.
+          mapfile -t iso_hash_lines < <(printf '%s\n' "$sha_sums" | awk -v name="$iso" '$2 == name')
+          (( ${#iso_hash_lines[@]} == 1 )) || {
+            echo "SHA256SUMS does not contain exactly one line for $iso" >&2
+            exit 1
+          }
           curl -fL --retry 2 -o "$iso" "$base/$iso"
-          printf '%s\n' "$sha_sums" | grep -F "$iso" | sha256sum -c -
+          printf '%s\n' "${iso_hash_lines[0]}" | sha256sum -c -
           echo "DEBIAN_ISO=$iso" >> "$GITHUB_ENV"
 
       - name: Validate kernel release tag

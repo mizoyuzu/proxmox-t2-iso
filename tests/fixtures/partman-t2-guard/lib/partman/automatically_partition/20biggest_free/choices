@@ -1,3 +1,3 @@
 #!/bin/sh
-# Independent test double for partman-auto 177's biggest_free/choices path.
+# Independent test double for partman-auto 177's 20biggest_free/choices path.
 printf '%s\t%s\n' "$PARTMAN_DEVICE_DIR//$PARTMAN_FREE_ID" 'largest free area'

@@ -31,6 +31,10 @@ if [ -n "${T2_TEST_DISK_SIGNATURE:-}" ]; then
   printf '%s\n' "$T2_TEST_DISK_SIGNATURE"
   exit 0
 fi
+if [ -n "${T2_TEST_BLKID_EMPTY:-}" ]; then
+  # Exit 0 with an empty TYPE: blkid found only PART_ENTRY_* tokens.
+  exit 0
+fi
 exit 2
 EOF
 cat > "$BIN/vgs" <<'EOF'
@@ -118,6 +122,7 @@ assert_common_setup() {
   test -f "$case_root/target/etc/systemd/system/pve-cluster.service.d/10-pve-mbp-hosts-sync.conf"
   grep -Fxq 'PermitRootLogin yes' "$case_root/target/etc/ssh/sshd_config.d/10-t2.conf"
   grep -Fq 'systemctl enable ssh.service first-boot-proxmox.service pve-management-ready.service' "$case_root/commands.log"
+  grep -Fq 'apt-get install -y --no-install-recommends /tmp/t2-debs/*.deb' "$case_root/commands.log"
   test ! -e "$case_root/target/tmp/t2-debs"
   grep -q 'Target setup completed successfully' "$case_root/target/var/log/t2-target-setup.log"
 }
@@ -169,6 +174,15 @@ if grep -q '^pvcreate\|^vgcreate' "$WORK/auto-blkid-error/commands.log"; then
   echo 'FAIL: auto mode wrote a PV/VG after a blkid probe error' >&2
   exit 1
 fi
+
+# VM dry run: a bare LVM-typed partition makes blkid exit 0 with an empty TYPE
+# (only PART_ENTRY_* tokens); the reservation must still be initialized.
+make_case auto-ptentry-only
+cp "$WORK/auto-valid/udev/b259:0:9" "$WORK/auto-ptentry-only/udev/b259:0:9"
+run_setup "$WORK/auto-ptentry-only" auto T2_TEST_BLKID_EMPTY=1
+grep -Fq 'pvcreate --yes /dev/nvme0n1p9' "$WORK/auto-ptentry-only/commands.log"
+grep -Fq 'vgcreate pve /dev/nvme0n1p9' "$WORK/auto-ptentry-only/commands.log"
+assert_common_setup "$WORK/auto-ptentry-only"
 
 # Manual layout accepts an existing pve VG only with no thin pool and free extents.
 make_case manual-existing-vg

@@ -52,7 +52,7 @@ new_root() {
   root=$TEST_ROOT/$name
   mkdir -p "$root/etc/network/interfaces.d" "$root/sys/class/net/enp1s0/device" "$root/sys/class/net/enp2s0/device"
   printf 'auto lo\niface lo inet loopback\n\nallow-hotplug enp1s0 enp2s0\niface enp1s0 inet dhcp\n    metric 100\niface enp2s0 inet dhcp\n    metric 200\n\nsource /etc/network/interfaces.d/*\n\nauto eth9\niface eth9 inet manual\n' > "$root/etc/network/interfaces"
-  printf '127.0.0.1 localhost\n192.0.2.10 pve-mbp.local pve-mbp\n' > "$root/etc/hosts"
+  printf '127.0.0.1 localhost\n127.0.1.1 pve-mbp\n192.0.2.10 pve-mbp.local pve-mbp\n' > "$root/etc/hosts"
   printf '02:00:00:00:00:01\n' > "$root/sys/class/net/enp1s0/address"
   printf '02:00:00:00:00:02\n' > "$root/sys/class/net/enp2s0/address"
 }
@@ -91,8 +91,13 @@ output=$(run_configure "$TEST_ROOT/routed" vmbr0 192.0.2.99)
 env PATH="$BIN:$PATH" PVE_MANAGEMENT_TEST_ROOT="$TEST_ROOT/routed" PVE_TEST_ROUTE_IP=192.0.2.99 \
   PVE_IP_BIN="$BIN/ip" "$ROOT/scripts/sync-pve-mbp-hosts.sh" >/dev/null
 grep -Fxq '192.0.2.99 pve-mbp.local pve-mbp' "$TEST_ROOT/routed/etc/hosts"
+grep -Fxq '127.0.0.1 localhost' "$TEST_ROOT/routed/etc/hosts"
 if grep -q '^192\.0\.2\.10 .*pve-mbp' "$TEST_ROOT/routed/etc/hosts"; then
   printf 'FAIL: stale management address remains in /etc/hosts.\n' >&2
+  exit 1
+fi
+if grep -Eq '^[0-9]+(\.[0-9]+){3}$' "$TEST_ROOT/routed/etc/hosts"; then
+  printf 'FAIL: an address-only line remains after removing the managed hostname.\n' >&2
   exit 1
 fi
 cp "$TEST_ROOT/routed/etc/hosts" "$TEST_ROOT/routed/hosts.before-timeout"

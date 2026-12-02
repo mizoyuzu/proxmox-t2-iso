@@ -22,11 +22,11 @@ sudo apt-get install -y qemu-system-x86 qemu-system-gui ovmf parted gdisk xorris
 
 ## partman の対象ディスク guard
 
-Debian trixie の partman-auto 177 では、セレクターは `/lib/partman/automatically_partition/biggest_free/choices` にあります（[`automatically_partition/_numbers`](https://sources.debian.org/src/partman-auto/177/automatically_partition/_numbers/)、[`biggest_free/choices`](https://sources.debian.org/src/partman-auto/177/automatically_partition/biggest_free/choices/)）。`_numbers` の `20 biggest_free` は選択肢名の対応表であり、`20biggest_free` というディレクトリ名ではありません。セレクターは `$DEVICES` 全体を走査して最大の free extent を返します。`partman-auto/disk=/dev/nvme0n1` は、`partman-auto/method` を設定しない `biggest_free` の選択肢を絞り込みません。
+Debian trixie の partman-auto 177 では、セレクター実行ファイルは `/lib/partman/automatically_partition/20biggest_free/choices` にあります（[`automatically_partition/_numbers`](https://sources.debian.org/src/partman-auto/177/automatically_partition/_numbers/)、[`20biggest_free/choices`](https://sources.debian.org/src/partman-auto/177/automatically_partition/20biggest_free/choices/)）。`_numbers` の `20 biggest_free` はメニュー優先度と選択肢名の対応表であり、ディレクトリ名は優先度を前置した `20biggest_free` です。preseed の選択肢値には数字接頭辞を除いた `biggest_free` を指定します（partman-base の `debconf_select` が `plugin#[0-9][0-9]` で照合）。セレクターは `$DEVICES` 全体を走査して最大の free extent を返します。`partman-auto/disk=/dev/nvme0n1` は、`partman-auto/method` を設定しない `biggest_free` の選択肢を絞り込みません。
 
-T2 preseed は `partman/early_command` から guard を `/lib/partman/display.d/09t2guard` に配置します。partman-base 237 の [`partman` display hook loop](https://sources.debian.org/src/partman-base/237/partman/) は `/lib/partman/display.d/*` の実行可能ファイルを pathname 順に実行し、partman-auto 177 の [`display.d/initial_auto`](https://sources.debian.org/src/partman-auto/177/display.d/initial_auto/) は `10initial_auto` ではなく `initial_auto` という名前です。従って `09t2guard` はその hook より前に実行されます。
+T2 preseed は `partman/early_command` から guard を `/lib/partman/display.d/09t2guard` に配置します。partman-base 237 の [`partman` display hook loop](https://sources.debian.org/src/partman-base/237/partman/) は `/lib/partman/display.d/*` の実行可能ファイルを pathname 順に実行し、partman-auto 177 の display hook は [`display.d/10initial_auto`](https://sources.debian.org/src/partman-auto/177/display.d/10initial_auto/) です。従って `09t2guard` はその hook より前に実行されます。display hook が exit 255 を返すと、partman は `abort 10` で d-i のメインメニューへ戻ります。
 
-Guard は Debian の `biggest_free/choices` を呼び、選ばれた partman device が GPT の `/dev/nvme0n1` か確認します。さらに installer にロードされた Debian recipe decoder で `pve-final` の最低サイズと、min より大きい factor を持つ有限パーティションの拡張量を計算します。現行レシピでは `/boot` は固定 2048 MB です。残りの PV に 32 MiB（8 extents）と最終パーティションの alignment 用 4 MiB、合計 36 MiB を確保できない場合、guard は exit 255 で自動処理を止めます。エラーは installer log に記録され、ディスク構成を直してから再試行できます。
+Guard は Debian の `20biggest_free/choices` を呼び、選ばれた partman device が GPT の `/dev/nvme0n1` か確認します。さらに installer にロードされた Debian recipe decoder で `pve-final` の最低サイズと、min より大きい factor を持つ有限パーティションの拡張量を計算します。現行レシピでは `/boot` は固定 2048 MB です。残りの PV に 32 MiB（8 extents）と最終パーティションの alignment 用 4 MiB、合計 36 MiB を確保できない場合、guard は exit 255 で自動処理を止めます。エラーは installer log（と /dev/console = シリアルコンソール）に記録され、ディスク構成を直してから再試行できます。
 
 他ディスクや USB インストーラの接続自体は許可します。Debian が `/dev/nvme0n1` 以外を最大 free extent と判断した場合は、書き込みを始める前に停止します。この guard の fixture 検証は block device を使いません:
 
@@ -34,7 +34,7 @@ Guard は Debian の `biggest_free/choices` を呼び、選ばれた partman dev
 ./tests/test-partman-t2-guard.sh
 ```
 
-これは partman hook の wrong-device / 容量不足時の exit 255 と、条件を満たす対象 disk の許可を確認する shell fixture です。fixture は Debian trixie の実ディレクトリ名 `biggest_free/choices` を再現し、誤った `20biggest_free/choices` だけがある場合の拒否も検査します。ただし Debian の実 udeb / ISO の partman ライブラリ自体を展開して guard を実行するテストではありません。QEMU の実際の partman ドライランは次の手順で別途実施し、今回の guard 修正を再検証する必要があります。
+これは partman hook の wrong-device / 容量不足時の exit 255 と、条件を満たす対象 disk の許可を確認する shell fixture です。fixture は Debian trixie の実ディレクトリ名 `20biggest_free/choices` を再現し、誤った `biggest_free/choices` だけがある場合の拒否も検査します。ただし Debian の実 udeb / ISO の partman ライブラリ自体を展開して guard を実行するテストではありません。QEMU の実際の partman ドライランで guard の許可経路を再検証します。
 
 ## 2. 64 GiB のテストディスクを作る
 
@@ -100,7 +100,7 @@ qemu-system-x86_64 \
 
 起動後、GRUB の通常 **Install** がデフォルトであることを確認します。自動インストールを試す場合は、GRUB の `t` ホットキーを明示的に押して `Automated install (T2 Proxmox)` を選択します。通常 Install を選んだままタイムアウトさせると、自動インストールにはなりません。
 
-T2 用 preseed は小さな `/install.amd/preseed-initrd.cpio` に分離され、`/install.amd/initrd-t2auto` はその cpio と `/install.amd/initrd.gz` を連結した initrd です。GRUB の T2 自動インストール項目と BIOS/isolinux の `t2auto` だけがこれを使います。stock の Install / Graphical install / Advanced options は main または gtk initrd を使うため preseed を受け取りません。Debian 標準の **Advanced > Automated install** は T2 用の自動インストール項目ではありません。
+T2 用 preseed はモードごとに分離されています。自動用は `/install.amd/preseed-auto.cpio`（`preseed.cfg` のみ）を `/install.amd/initrd.gz` に連結した `/install.amd/initrd-t2auto`、手動用は `/install.amd/preseed-manual.cpio`（`preseed-manual.cfg` のみ）を連結した `/install.amd/initrd-t2manual` です。Debian の initrd-preseed は initrd 直下の `/preseed.cfg` を kernel command line と無関係に読み込むため、単一 initrd を共有すると自動用の partman 設定が手動モードへ漏れます。GRUB の T2 自動インストール項目と BIOS/isolinux の `t2auto` は `initrd-t2auto`、手動項目と `t2manual` は `initrd-t2manual` を使います。stock の Install / Graphical install / Advanced options は main または gtk initrd を使うため preseed を受け取りません。Debian 標準の **Advanced > Automated install** は T2 用の自動インストール項目ではありません。
 
 シリアルコンソールで自動インストールを試す場合は、GRUB メニューで `c` を押してコマンドラインを開き、次のように起動します。
 
@@ -131,7 +131,7 @@ sudo sgdisk -i 2 "$LOOP"
 sudo sgdisk -i 7 "$LOOP"
 ```
 
-### 2026-11-21 の実測値
+### 実測値（現行レシピ、2026-12-01）
 
 Debian `partman-auto/expert_recipe` のサイズ指定は decimal MB（1 MB = 10^6 bytes）です。以下の MiB/GiB は `parted` 等で確認した binary 単位の表示で、レシピ値とは数値が一致しません。
 
@@ -140,12 +140,12 @@ Debian `partman-auto/expert_recipe` のサイズ指定は decimal MB（1 MB = 10
 | p1 | 既存 ESP | 200 MiB | 200 MiB、保持。PARTUUID は前後で不変 |
 | p2 | 既存 Linux filesystem | 8192 MiB | 8192 MiB、保持。PARTUUID は前後で不変 |
 | p3 | 新規 ESP | 512 MB | 488.0 MiB。p1 を再利用しない |
-| p4 | `/boot` | 1536 MB | 1.4 GiB |
+| p4 | `/boot` | 2048 MB | 1.9 GiB |
 | p5 | swap | 4096 MB | 3.8 GiB |
 | p6 | root ext4 | 20480 MB | 19.1 GiB |
-| p7 | LVM 予約領域 | 残り全部 | 31.0 GiB、`LVM2_member` |
+| p7 | LVM 予約領域 | 残り全部 | 30.5 GiB、`LVM2_member` |
 
-p7 は Linux LVM type GUID `E6D6D379-F507-44C2-A23C-238F2A3DF928` で、VG `pve` は 1 PV / 0 LV、`VFree` 31.00 GiB でした。空き extents は 7937 × 4 MiB です。p1/p2 の保持は PARTUUID が前後で不変であることでも確認しました。
+p7 は Linux LVM type GUID `E6D6D379-F507-44C2-A23C-238F2A3DF928` で、VG `pve` は 1 PV / 0 LV、`VFree` 30.53 GiB でした。空き extents は 7815 × 4 MiB です。p1/p2 の保持は PARTUUID が前後で不変であることでも確認しました。2026-11-21 の旧レシピ（`/boot` 1536 MB）では p7 が 31.0 GiB / 7937 extents でした。
 
 ### p1/p2 の保持
 
@@ -189,7 +189,7 @@ sudo mount -o ro "${LOOP}p4" "$ROOT/boot"
 
 # vmlinuz と対応する initrd が /boot に存在すること
 sudo find "$ROOT/boot" -maxdepth 1 -type f \
-  \( -name 'vmlinuz-*-t2-pve' -o -name 'initrd.img-*-t2-pve' \) -print
+  \( -name 'vmlinuz-*-pve-t2' -o -name 'initrd.img-*-pve-t2' \) -print
 
 sudo test -f "$ROOT/etc/systemd/system/first-boot-proxmox.service"
 sudo test -f "$ROOT/etc/ssh/sshd_config.d/10-t2.conf"
@@ -202,7 +202,7 @@ sudo vgchange --devices "$PART7" -an pve
 sudo losetup -d "$LOOP"
 ```
 
-`find` の結果に `vmlinuz-*-t2-pve` と `initrd.img-*-t2-pve` の両方があり、`test` がすべて成功することを確認します。確認に失敗した場合は記録を残して調査し、実機には進まないでください。
+`find` の結果に `vmlinuz-*-pve-t2` と `initrd.img-*-pve-t2` の両方があり、`test` がすべて成功することを確認します。旧 `*-t2-pve` 命名は過去の CI8/CI10 記録用です。確認に失敗した場合は記録を残して調査し、実機には進まないでください。
 
 ## 5. 片付け
 
@@ -318,7 +318,7 @@ tests/vm/pve-t2-auto.sh boot2 --workdir "$WORKDIR" --accel kvm
 tests/vm/pve-t2-auto.sh stop --workdir "$WORKDIR"
 ```
 
-`boot1` と `boot2` は GTK の QEMU window を起動し、host の `127.0.0.1:22222` と `:28006` に SSH/Web UI を forward します。別用途でポートが使われている場合は `--ssh-port` / `--web-port` を変更してください。SSH password は端末の prompt にのみ入力し、スクリプト・環境変数・ログへ保存しません。Boot 1 は `TimeoutStartSec=3600` と揃えた最大 60 分待ち、oneshot service が `active` となり completion marker が存在することを両方確認します。Boot 2 のスクリプトは guest 内で `uname -r`、`lsmod` (`t2bce_core` / `t2bce_vhci`)、`modinfo zfs`、`ssh` / PVE services、`vmbr0` の global IPv4、HTTPS/8006、`pvesm status` の `local-lvm` active を検査します。加えて host 側から forward された Web UI に接続します。
+`boot1` と `boot2` は GTK の QEMU window を起動し、host の `127.0.0.1:22222` と `:28006` に SSH/Web UI を forward します。別用途でポートが使われている場合は `--ssh-port` / `--web-port` を変更してください。SSH password は端末の prompt にのみ入力し、スクリプト・環境変数・ログへ保存しません。Boot 1 は `TimeoutStartSec=3600` と揃えた最大 60 分待ち、oneshot service が `active` となり completion marker が存在することを両方確認します。Boot 2 のスクリプトは guest 内で `uname -r`、`lsmod` (常に `t2bce_core`、Apple PCI device がある場合のみ `t2bce_vhci`)、`modinfo zfs`、`ssh` / PVE services、`vmbr0` の global IPv4、HTTPS/8006、`pvesm status` の `local-lvm` active を検査します。加えて host 側から forward された Web UI に接続します。T2 BCE device の無い VM では `t2bce_vhci` の module init が `-EPROBE_DEFER` (517) で失敗するため、harness は VM では `modinfo t2bce_vhci` による module の存在確認のみを行います。同じ理由で `pve-management-ready.service` は VM 上では ready にならず retry を続けるので、VM dry run の合否判定には使いません (実機で確認する項目です)。
 
 自動項目の完了後、作成済み raw image を読み取り専用で調べ、p1/p2 の marker が残り、既存 PARTUUID が変化していないことも記録してください。harness が失敗した場合は VM の GTK console、first-boot log、`pve-management-ready.service` の journal を確認します。T2 hardware がない VM では一部の Apple 固有モジュールのロード可否が実機と異なる場合があり、その差分を記録して、VM の成功を実機動作の証明とは扱わないでください。
 
