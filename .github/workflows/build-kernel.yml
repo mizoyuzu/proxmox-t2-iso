@@ -1,88 +1,153 @@
 name: build-kernel
 
-# T2 パッチ済みカーネル (方式A) を .deb 化する。
-# 実行場所は GitHub Actions (Mitaさん決定 2026-11-21)。
-# 手動実行 (workflow_dispatch) が基本。KVER とパッチブランチは t2linux の
-# version ファイルに合わせて更新すること (6.18 ブランチ = KVER 6.18.56 で検証済み)。
+# Proxmox pve-kernel + pinned t2linux patch set. Manually dispatched only.
 
 on:
   workflow_dispatch:
     inputs:
-      kver:
-        description: "kernel version (linux-t2-patches の version ファイルと一致させる)"
+      pve_commit:
+        description: "Pinned pve-kernel commit SHA"
         required: true
-        default: "6.18.56"
-      patch_branch:
-        description: "linux-t2-patches のブランチ"
+        default: "1cc9d3c72dff80f433cf090707c52c477d920540"
+      t2_commit:
+        description: "Pinned linux-t2-patches commit SHA"
         required: true
-        default: "6.18"
+        default: "7214248ed18659d576cc3a7feda20329d1eefc6f"
       revision:
         description: "Debian package revision"
         required: true
         default: "1"
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 350
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    permissions:
+      contents: read
+    outputs:
+      release_tag: ${{ steps.release-tag.outputs.tag }}
     steps:
-      - uses: actions/checkout@v4
+      # actions/checkout v6.0.3 (Node 24)
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          persist-credentials: false
+
+      - name: Free disk space
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+          sudo apt-get clean
+          docker image prune --all --force
+          df -h /
+
+      - name: Validate inputs
+        env:
+          PVE_COMMIT: ${{ inputs.pve_commit }}
+          T2_COMMIT: ${{ inputs.t2_commit }}
+          REVISION: ${{ inputs.revision }}
+        run: |
+          set -euo pipefail
+          [[ "$PVE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$T2_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$REVISION" =~ ^[1-9][0-9]*$ ]]
+
+      - name: Run offline tests
+        run: bash tests/run-all.sh
+
+      - name: Build and verify kernel .deb packages
+        env:
+          PVE_COMMIT: ${{ inputs.pve_commit }}
+          T2_COMMIT: ${{ inputs.t2_commit }}
+          REVISION: ${{ inputs.revision }}
+          BUILD_ID: ${{ github.sha }}
+        run: bash scripts/build-pve-kernel.sh
+
+      - name: Create release checksum manifest
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          packages=(out/*.deb)
+          (( ${#packages[@]} > 0 )) || { echo "no verified debs in out/" >&2; exit 1; }
+          (cd out && sha256sum -- *.deb > SHA256SUMS)
 
       - name: Resolve release tag
         id: release-tag
         env:
-          KVER: ${{ inputs.kver }}
           REVISION: ${{ inputs.revision }}
+          BUILD_ID: ${{ github.sha }}
         run: |
           set -euo pipefail
-          if ! [[ "$REVISION" =~ ^[1-9][0-9]*$ ]]; then
-            echo "revision must be a positive integer" >&2
+          shopt -s nullglob
+          images=(out/proxmox-kernel-*-pve-t2_*.deb)
+          shopt -u nullglob
+          if [ "${#images[@]}" -ne 1 ]; then
+            echo "expected exactly one PVE T2 image package, found ${#images[@]}" >&2
             exit 1
           fi
-          tag="kernel-${KVER}-t2-pve"
-          if [ "$REVISION" != "1" ]; then
-            tag="${tag}-r${REVISION}"
-          fi
-          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          package_name="$(dpkg-deb -f "${images[0]}" Package)"
+          kernel_release="${package_name#proxmox-kernel-}"
+          tag="kernel-${kernel_release}-r${REVISION}-src-${BUILD_ID}"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Resolved release tag: $tag"
 
-      - name: Install build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential bc bison flex libssl-dev libelf-dev libncurses-dev \
-            dwarves pahole cpio rsync kmod dpkg-dev debhelper-compat \
-            libdw-dev zstd xz-utils
-
-      - name: Build kernel .deb packages
-        env:
-          KVER: ${{ inputs.kver }}
-          PATCH_BRANCH: ${{ inputs.patch_branch }}
-          KDEB_REVISION: ${{ inputs.revision }}
-        run: |
-          chmod +x scripts/build-kernel.sh
-          ./scripts/build-kernel.sh
-
-      - name: Upload artifacts
-        if: ${{ success() }}
-        uses: actions/upload-artifact@v4
+      # actions/upload-artifact v6.0.0 (Node 24)
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: kernel-${{ inputs.kver }}-t2-pve-r${{ inputs.revision }}
-          path: out/*.deb
+          name: pve-t2-kernel-${{ inputs.revision }}-${{ github.sha }}
+          path: |
+            out/*.deb
+            out/SHA256SUMS
+          if-no-files-found: error
           retention-days: 30
 
-      - name: Publish release
-        if: ${{ success() }}
-        uses: softprops/action-gh-release@v2
+  publish:
+    needs: build
+    if: needs.build.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      # actions/download-artifact v7.0.0 (Node 24)
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
         with:
-          tag_name: ${{ steps.release-tag.outputs.tag }}
-          name: T2 kernel ${{ inputs.kver }} for Proxmox (Debian 13)
-          files: out/*.deb
-          body: |
-            mainline ${{ inputs.kver }} + linux-t2-patches (${{ inputs.patch_branch }})
-            Proxmox ホスト向け config (KVM/VFIO/LXC/bridge + T2 ドライバ)。
-            ZFS は含まない (LVM-thin / ext4 前提)。
-            Package revision: ${{ inputs.revision }}.
-            Includes CONFIG_DM_THIN_PROVISIONING (dm-thin-pool) for PVE local-lvm and CONFIG_FUSE_FS (pmxcfs).
+          name: pve-t2-kernel-${{ inputs.revision }}-${{ github.sha }}
+          path: release
+
+      - name: Create draft release and publish verified assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # No checkout in this job; tell gh which repository to target.
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.build.outputs.release_tag }}
+          REVISION: ${{ inputs.revision }}
+          PVE_COMMIT: ${{ inputs.pve_commit }}
+          T2_COMMIT: ${{ inputs.t2_commit }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^kernel-[A-Za-z0-9._-]+$ ]]
+
+          # Never reuse an existing tag. Distinguish an expected 404 from API or
+          # authentication errors rather than treating every error as absence.
+          if tag_response="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${RELEASE_TAG}" 2>&1)"; then
+            echo "release tag already exists: $RELEASE_TAG" >&2
+            exit 1
+          elif [[ "$tag_response" != *"HTTP 404"* && "$tag_response" != *"Not Found"* ]]; then
+            echo "could not confirm the release tag is absent: $tag_response" >&2
+            exit 1
+          fi
+
+          shopt -s nullglob
+          assets=(release/*.deb release/SHA256SUMS)
+          (( ${#assets[@]} > 1 )) || { echo "release assets are missing" >&2; exit 1; }
+          gh release create "$RELEASE_TAG" "${assets[@]}" \
+            --draft \
+            --target "$GITHUB_SHA" \
+            --title "Proxmox T2 kernel $RELEASE_TAG" \
+            --notes "PVE commit $PVE_COMMIT with t2linux patches $T2_COMMIT. Package revision: $REVISION. Source: $GITHUB_SHA. SHA256SUMS covers all Debian packages."
+          # The release remains a draft if creation or any upload fails. Only
+          # make it public after the complete asset upload command succeeds.
+          gh release edit "$RELEASE_TAG" --draft=false
