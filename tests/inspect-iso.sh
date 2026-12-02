@@ -6,8 +6,9 @@ usage() {
 Usage: tests/inspect-iso.sh [--require-tools] [--max-initrd-mib N] [--max-iso-mib N] ISO
 
 Checks the remastered ISO's GRUB entries, installer kernel, initrd contents,
-preseed files, kernel image deb, and size limits. Missing xorriso/cpio is a
-visible SKIP by default; --require-tools makes that condition an error for CI.
+per-mode preseed archives, kernel image deb, and size limits. Missing
+xorriso/cpio is a visible SKIP by default; --require-tools makes that
+condition an error for CI.
 
 Defaults: --max-initrd-mib 200 --max-iso-mib 4096
 USAGE
@@ -203,13 +204,13 @@ auto = [
     b for b in entries
     if "--hotkey=t" in header(b)
     or re.search(r"automated?", header(b), re.IGNORECASE)
-    or "/preseed.cfg" in b
+    or "preseed/file=/preseed.cfg" in b
 ]
 manual = [
     b for b in entries
     if "--hotkey=m" in header(b)
     or re.search(r"manual", header(b), re.IGNORECASE)
-    or "/preseed-manual.cfg" in b
+    or "preseed/file=/preseed-manual.cfg" in b
 ]
 if len(stock) != 1:
     raise SystemExit(f"expected one top-level stock Install entry, found {len(stock)}")
@@ -240,8 +241,12 @@ for label, entry in (("stock", stock[0]), ("auto", auto[0]), ("manual", manual[0
 
 auto_initrds = initrd_paths(auto[0])
 manual_initrds = initrd_paths(manual[0])
-if auto_initrds != manual_initrds:
-    raise SystemExit("automatic and manual entries must share the same T2 initrd path(s)")
+if auto_initrds != ["/install.amd/initrd-t2auto"]:
+    raise SystemExit("automatic entry must use exactly /install.amd/initrd-t2auto")
+if manual_initrds != ["/install.amd/initrd-t2manual"]:
+    raise SystemExit("manual entry must use exactly /install.amd/initrd-t2manual")
+if "/preseed.cfg" in manual[0]:
+    raise SystemExit("manual entry must not reference the automatic preseed path")
 
 print("PASS: GRUB has one stock Install, one auto and one manual entry; preseed routing is isolated.")
 print("AUTO_INITRD=" + ",".join(auto_initrds))
@@ -269,14 +274,19 @@ for initrd in "${initrd_files[@]}"; do
 done
 
 main_initrd="$tree/install.amd/initrd.gz"
-preseed_archive="$tree/install.amd/preseed-initrd.cpio"
-combined_initrd="$tree/install.amd/initrd-t2"
+auto_preseed_archive="$tree/install.amd/preseed-auto.cpio"
+manual_preseed_archive="$tree/install.amd/preseed-manual.cpio"
+auto_combined_initrd="$tree/install.amd/initrd-t2auto"
+manual_combined_initrd="$tree/install.amd/initrd-t2manual"
 [[ -f "$main_initrd" ]] || fail 'ISO is missing /install.amd/initrd.gz'
-[[ -f "$preseed_archive" ]] || fail 'ISO is missing /install.amd/preseed-initrd.cpio'
-[[ -f "$combined_initrd" ]] || fail 'ISO is missing /install.amd/initrd-t2'
+[[ -f "$auto_preseed_archive" ]] || fail 'ISO is missing /install.amd/preseed-auto.cpio'
+[[ -f "$manual_preseed_archive" ]] || fail 'ISO is missing /install.amd/preseed-manual.cpio'
+[[ -f "$auto_combined_initrd" ]] || fail 'ISO is missing /install.amd/initrd-t2auto'
+[[ -f "$manual_combined_initrd" ]] || fail 'ISO is missing /install.amd/initrd-t2manual'
 
 main_members="$work/required-members-initrd.gz.txt"
-preseed_members="$work/required-members-preseed-initrd.cpio.txt"
+auto_members="$work/required-members-preseed-auto.cpio.txt"
+manual_members="$work/required-members-preseed-manual.cpio.txt"
 archive_count=0
 for archive in "${initrd_files[@]}"; do
   archive_name=$(basename -- "$archive")
@@ -287,8 +297,10 @@ for archive in "${initrd_files[@]}"; do
         cat "$work/cpio.log" >&2
         fail "cpio could not list ${archive#"$tree"}"
       fi
-      if [[ "$archive" == "$preseed_archive" ]]; then
-        cp -- "$member_list" "$preseed_members"
+      if [[ "$archive" == "$auto_preseed_archive" ]]; then
+        cp -- "$member_list" "$auto_members"
+      elif [[ "$archive" == "$manual_preseed_archive" ]]; then
+        cp -- "$member_list" "$manual_members"
       fi
       printf 'PASS: listed %s members from %s\n' "$(wc -l < "$member_list")" "${archive#"$tree"}"
       archive_count=$((archive_count + 1))
@@ -308,17 +320,23 @@ for archive in "${initrd_files[@]}"; do
       printf 'PASS: listed %s members from %s\n' "$(wc -l < "$member_list")" "${archive#"$tree"}"
       archive_count=$((archive_count + 1))
       ;;
-    initrd-t2)
-      # This file is the preseed cpio followed byte-for-byte by initrd.gz.
+    initrd-t2auto|initrd-t2manual)
+      # Each file is its mode's preseed cpio followed byte-for-byte by initrd.gz.
       # Validate both components independently instead of merging their names.
+      if [[ "$archive_name" == initrd-t2auto ]]; then
+        mode=auto
+      else
+        mode=manual
+      fi
+      preseed_archive="$tree/install.amd/preseed-$mode.cpio"
       preseed_size=$(stat -c '%s' -- "$preseed_archive")
       combined_size=$(stat -c '%s' -- "$archive")
-      ((combined_size > preseed_size)) || fail '/install.amd/initrd-t2 is truncated before its gzip initrd'
+      ((combined_size > preseed_size)) || fail "/install.amd/$archive_name is truncated before its gzip initrd"
       if ! cmp -n "$preseed_size" -- "$preseed_archive" "$archive" ||
         ! tail -c "+$((preseed_size + 1))" -- "$archive" | cmp -s -- "$main_initrd" -; then
-        fail '/install.amd/initrd-t2 is not preseed-initrd.cpio followed by initrd.gz'
+        fail "/install.amd/$archive_name is not preseed-$mode.cpio followed by initrd.gz"
       fi
-      printf 'PASS: verified /install.amd/initrd-t2 as the two separate archive payloads.\n'
+      printf 'PASS: verified /install.amd/%s as the %s preseed cpio followed by the main initrd.\n' "$archive_name" "$mode"
       archive_count=$((archive_count + 1))
       ;;
     initrd*)
@@ -337,6 +355,20 @@ for archive in "${initrd_files[@]}"; do
 done
 ((archive_count > 0)) || fail 'no raw newc or gzip-compressed cpio initrd could be listed'
 
+for member in "$auto_members" "$manual_members" "$main_members"; do
+  [[ -f "$member" ]] || fail "ISO archive could not be listed: ${member#"$work/"}"
+done
+
+normalized_members() {
+  sed 's#^\./##' "$1" | sed '/^$/d' | LC_ALL=C sort
+}
+normalized_auto_members=$(normalized_members "$auto_members")
+normalized_manual_members=$(normalized_members "$manual_members")
+[[ "$normalized_auto_members" == "preseed.cfg" ]] ||
+  fail "/install.amd/preseed-auto.cpio must contain only preseed.cfg, found: ${normalized_auto_members:-none}"
+[[ "$normalized_manual_members" == "preseed-manual.cfg" ]] ||
+  fail "/install.amd/preseed-manual.cpio must contain only preseed-manual.cfg, found: ${normalized_manual_members:-none}"
+
 member_exists() {
   local member_list=$1 expression=$2
   grep -Eq -- "$expression" "$member_list"
@@ -345,32 +377,36 @@ member_exists "$main_members" '(^|/)t2bce_core\.ko(\.[^/]+)?$' ||
   fail '/install.amd/initrd.gz does not contain t2bce_core.ko'
 member_exists "$main_members" '(^|/)modules\.dep$' ||
   fail '/install.amd/initrd.gz does not contain modules.dep'
-member_exists "$preseed_members" '(^|/)preseed\.cfg$' ||
-  fail '/install.amd/preseed-initrd.cpio does not contain preseed.cfg'
-member_exists "$preseed_members" '(^|/)preseed-manual\.cfg$' ||
-  fail '/install.amd/preseed-initrd.cpio does not contain preseed-manual.cfg'
+if grep -Eq '^(\./)?preseed(-manual)?\.cfg$' "$main_members"; then
+  fail '/install.amd/initrd.gz contains a root-level preseed.cfg that Debian would auto-load'
+fi
 
 extract_preseed() {
-  local member=$1 output=$2
-  if ! cpio -i --to-stdout --quiet "$member" < "$preseed_archive" > "$output" 2>"$work/cpio.log"; then
+  local archive=$1 member=$2 output=$3
+  if ! cpio -i --to-stdout --quiet "$member" < "$archive" > "$output" 2>"$work/cpio.log"; then
     cat "$work/cpio.log" >&2
-    fail "could not extract $member from /install.amd/preseed-initrd.cpio"
+    fail "could not extract $member from ${archive#"$tree"}"
   fi
   [[ -s "$output" ]] || fail "preseed member $member is empty"
   grep -Fq 'd-i localechooser/languagelist select ja' "$output" ||
     fail "preseed member $member does not select Japanese in localechooser"
   grep -Fq 'd-i debian-installer/language string ja' "$output" ||
     fail "preseed member $member does not select Japanese in debian-installer"
+  if grep -Eq '^d-i passwd/(root-password|root-password-again|user-password|user-password-again)[[:space:]]' "$output"; then
+    fail "preseed member $member must not embed account passwords"
+  fi
 }
 
-preseed_member=$(grep -E '(^|/)preseed\.cfg$' "$preseed_members")
-manual_preseed_member=$(grep -E '(^|/)preseed-manual\.cfg$' "$preseed_members")
-[[ "$preseed_member" != *$'\n'* ]] || fail 'preseed archive contains duplicate preseed.cfg entries'
-[[ "$manual_preseed_member" != *$'\n'* ]] || fail 'preseed archive contains duplicate preseed-manual.cfg entries'
-extract_preseed "$preseed_member" "$work/preseed.cfg"
-extract_preseed "$manual_preseed_member" "$work/preseed-manual.cfg"
-printf 'PASS: preseed archive contains both non-empty Japanese preseed configurations.\n'
-printf 'PASS: initrd.gz contains t2bce_core.ko and modules.dep in its own archive.\n'
+extract_preseed "$auto_preseed_archive" preseed.cfg "$work/preseed.cfg"
+extract_preseed "$manual_preseed_archive" preseed-manual.cfg "$work/preseed-manual.cfg"
+grep -Fq '2048 2048 2048 ext4' "$work/preseed.cfg" &&
+  grep -q '^d-i partman/early_command string' "$work/preseed.cfg" ||
+  fail '/install.amd/preseed-auto.cpio does not contain the fixed /boot recipe and partman guard install'
+if grep -Eq '^d-i partman-auto/|^d-i partman/choose_partition select finish|^d-i partman/early_command' "$work/preseed-manual.cfg"; then
+  fail '/install.amd/preseed-manual.cpio must not contain automatic partman settings'
+fi
+printf 'PASS: per-mode preseed cpios contain only their Japanese preseed; auto partman settings stay out of manual mode.\n'
+printf 'PASS: initrd.gz contains t2bce_core.ko and modules.dep and no root-level preseed.\n'
 
 deb_dir="$tree/t2/debs"
 [[ -d "$deb_dir" ]] || fail 'ISO is missing /t2/debs/'

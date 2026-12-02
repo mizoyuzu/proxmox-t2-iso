@@ -1,10 +1,13 @@
 #!/bin/sh
 # partman-base runs executable display.d hooks in pathname order. This hook's
-# 09t2guard name sorts before partman-auto's unnumbered display.d/initial_auto.
+# 09t2guard name sorts before partman-auto's display.d/10initial_auto.
 
 reject() {
   reason=$1
   logger -t partman-t2-guard "REFUSING automatic partitioning: $reason" 2>/dev/null || true
+  # /dev/console mirrors the reason onto the serial console of headless runs,
+  # where the installer syslog is otherwise unreachable.
+  printf 'T2 partition safety guard: %s\nNo disk has been partitioned. Return to the installer menu, correct the disk layout, and retry.\n' "$reason" >/dev/console 2>/dev/null || true
   printf 'T2 partition safety guard: %s\nNo disk has been partitioned. Return to the installer menu, correct the disk layout, and retry.\n' "$reason" >&2
   exit 255
 }
@@ -21,10 +24,10 @@ target_disk=/dev/nvme0n1
 partman_root=${T2_PARTMAN_ROOT:-}
 if [ -n "$partman_root" ]; then
   partman_lib="$partman_root/lib/partman/lib"
-  partman_choices="$partman_root/lib/partman/automatically_partition/biggest_free/choices"
+  partman_choices="$partman_root/lib/partman/automatically_partition/20biggest_free/choices"
 else
   partman_lib=/lib/partman/lib
-  partman_choices=/lib/partman/automatically_partition/biggest_free/choices
+  partman_choices=/lib/partman/automatically_partition/20biggest_free/choices
 fi
 
 if [ ! -r "$partman_lib/base.sh" ] || [ ! -r "$partman_lib/recipes.sh" ]; then

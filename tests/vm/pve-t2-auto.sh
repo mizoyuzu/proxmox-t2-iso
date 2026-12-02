@@ -99,7 +99,7 @@ PY
 fi
 
 [[ -d "$workdir" ]] || mkdir -p -- "$workdir"
-for tool in qemu-system-x86_64 sgdisk losetup partprobe udevadm mkfs.fat mkfs.ext4 sudo python3 realpath; do
+for tool in qemu-system-x86_64 sgdisk losetup partprobe udevadm mkfs.fat mkfs.ext4 sudo python3 realpath ssh timeout curl; do
   command -v "$tool" >/dev/null 2>&1 || fail "required command not found: $tool"
 done
 [[ -r "$ovmf_code" ]] || fail "OVMF code image is not readable: $ovmf_code"
@@ -210,9 +210,28 @@ if ! wait_for_port "$ssh_port" 1800; then
   fail 'SSH did not become reachable in 30 minutes; inspect the VM console and QEMU window'
 fi
 
+# wait_for_port only proves QEMU's hostfwd listener is open; the guest sshd
+# may still be starting, in which case slirp resets the connection. Probe in
+# BatchMode (which never prompts) until sshd itself answers, then run the
+# single interactive session so the password driver sees exactly one prompt.
+probe_elapsed=0
+while :; do
+  probe_out=$(ssh -p "$ssh_port" -o BatchMode=yes -o ConnectTimeout=5 \
+    -o StrictHostKeyChecking=accept-new -o "UserKnownHostsFile=$workdir/known_hosts" \
+    -o GlobalKnownHostsFile=/dev/null root@127.0.0.1 true 2>&1 || true)
+  case "$probe_out" in
+    *"Permission denied"*|*password*) break ;;
+  esac
+  ((probe_elapsed < 1800)) ||
+    fail 'guest sshd did not answer within 30 minutes; inspect the QEMU window'
+  sleep 5
+  probe_elapsed=$((probe_elapsed + 5))
+done
+
 ssh_opts=(
   -tt -p "$ssh_port"
   -o ConnectTimeout=10
+  -o ServerAliveInterval=15 -o ServerAliveCountMax=4
   -o NumberOfPasswordPrompts=1
   -o PreferredAuthentications=password
   -o PubkeyAuthentication=no
@@ -221,66 +240,81 @@ ssh_opts=(
   -o GlobalKnownHostsFile=/dev/null
 )
 
+# A long-running verification can lose its SSH session (half-open socket,
+# stuck remote child); retry transport-level failures with a fresh session.
+# The guest-side checks are idempotent, so a retry simply re-verifies.
+retryable_ssh_rc() { (( $1 == 255 || $1 == 124 )); }
+
 if [[ "$mode" == boot1 ]]; then
   echo 'SSH prompts for the root password entered in Debian Installer; it is not stored.'
-  ssh "${ssh_opts[@]}" root@127.0.0.1 'bash -s -- boot1' <<'GUEST'
+  guest_rc=1
+  for ((try = 1; try <= 10; try++)); do
+    guest_rc=0
+    timeout 2400 ssh "${ssh_opts[@]}" root@127.0.0.1 'bash -s -- boot1' <<'GUEST' || guest_rc=$?
 set -Eeuo pipefail
 [[ "$1" == boot1 ]]
-echo 'Waiting for first-boot-proxmox.service to finish (up to 60 minutes, matching TimeoutStartSec)...'
+echo 'Waiting for /var/lib/first-boot-proxmox.done (up to 60 minutes, matching TimeoutStartSec)...'
 completed=0
 for ((attempt = 0; attempt <= 360; attempt++)); do
-  state=$(systemctl show --property=ActiveState --value first-boot-proxmox.service 2>/dev/null || true)
-  case "$state" in
-    failed)
-      journalctl -u first-boot-proxmox.service --no-pager -n 100
-      exit 1
-      ;;
-    active)
-      if test -f /var/lib/first-boot-proxmox.done; then
-        completed=1
-        break
-      fi
-      journalctl -u first-boot-proxmox.service --no-pager -n 100
-      echo 'FAIL: first-boot service is active without its completion marker.' >&2
-      exit 1
-      ;;
-    inactive)
-      # The unit can still be inactive before systemd begins its first start.
-      # Once it has a start timestamp, inactivity is an unexpected terminal state.
-      started=$(systemctl show --property=ExecMainStartTimestampMonotonic --value first-boot-proxmox.service 2>/dev/null || true)
-      if [[ "$started" =~ ^[0-9]+$ ]] && (( started > 0 )); then
-        journalctl -u first-boot-proxmox.service --no-pager -n 100
-        echo 'FAIL: first-boot service returned to inactive after starting.' >&2
-        exit 1
-      fi
-      ;;
-  esac
+  if [[ -f /var/lib/first-boot-proxmox.done ]]; then
+    completed=1
+    break
+  fi
   if (( attempt == 360 )); then
     break
   fi
   sleep 10
 done
 if (( ! completed )); then
-  journalctl -u first-boot-proxmox.service --no-pager -n 100
-  echo "FAIL: first-boot service did not reach active with its marker within 3600 seconds (last state: ${state:-unknown})." >&2
+  systemctl status first-boot-proxmox.service --no-pager || true
+  journalctl -u first-boot-proxmox.service --no-pager -n 100 || true
+  echo 'FAIL: first-boot completion marker did not appear within 3600 seconds.' >&2
+  exit 1
+fi
+state=$(systemctl show --property=ActiveState --value first-boot-proxmox.service 2>/dev/null || true)
+if [[ "$state" != active ]]; then
+  journalctl -u first-boot-proxmox.service --no-pager -n 100 || true
+  echo "FAIL: first-boot service state is ${state:-unknown} after its completion marker appeared." >&2
   exit 1
 fi
 cat /var/lib/first-boot-proxmox.status
 grep -Eq '^awaiting-reboot[[:space:]]+' /var/lib/first-boot-proxmox.status
 echo 'PASS: first-boot completed and requested the management-readiness reboot.'
+exit 0
 GUEST
+    if (( guest_rc == 0 )); then
+      break
+    fi
+    if ! retryable_ssh_rc "$guest_rc"; then
+      fail "boot1 guest verification failed with status $guest_rc"
+    fi
+    echo "boot1: SSH session exited $guest_rc; retrying in 15 seconds ($try/10)" >&2
+    sleep 15
+  done
+  (( guest_rc == 0 )) || fail "boot1 guest verification did not complete (last status $guest_rc)"
   echo 'Boot 1 passed. Stop the guest gracefully, then run boot2.'
 else
   echo 'SSH prompts for the root password entered in Debian Installer; it is not stored.'
-  ssh "${ssh_opts[@]}" root@127.0.0.1 'bash -s -- boot2' <<'GUEST'
+  guest_rc=1
+  for ((try = 1; try <= 10; try++)); do
+    guest_rc=0
+    timeout 900 ssh "${ssh_opts[@]}" root@127.0.0.1 'bash -s -- boot2' <<'GUEST' || guest_rc=$?
 set -Eeuo pipefail
 [[ "$1" == boot2 ]]
 kernel=$(uname -r)
 [[ "$kernel" == *-pve-t2 ]] || { echo "FAIL: unexpected kernel: $kernel" >&2; exit 1; }
 printf 'PASS: uname -r = %s\n' "$kernel"
 lsmod | grep -Eq '^t2bce_core[[:space:]]' || { echo 'FAIL: t2bce_core is not loaded' >&2; exit 1; }
-lsmod | grep -Eq '^t2bce_vhci[[:space:]]' || { echo 'FAIL: t2bce_vhci is not loaded' >&2; exit 1; }
-echo 'PASS: t2bce_core and t2bce_vhci are loaded.'
+# t2bce_vhci module_init returns -EPROBE_DEFER (517) without a T2 BCE PCI
+# device, so it can only load on Apple hardware. In the hardware-less VM,
+# require the module to be present instead.
+if grep -lqi '0x106b' /sys/bus/pci/devices/*/vendor 2>/dev/null; then
+  lsmod | grep -Eq '^t2bce_vhci[[:space:]]' || { echo 'FAIL: t2bce_vhci is not loaded on Apple hardware' >&2; exit 1; }
+  echo 'PASS: t2bce_core and t2bce_vhci are loaded.'
+else
+  modinfo t2bce_vhci >/dev/null || { echo 'FAIL: t2bce_vhci module is missing' >&2; exit 1; }
+  echo 'PASS: t2bce_core is loaded and t2bce_vhci is available (no Apple PCI device; vhci defers until T2 hardware is present).'
+fi
 modinfo zfs >/dev/null
 echo 'PASS: modinfo zfs'
 for service in ssh pve-cluster pvedaemon pveproxy pvestatd; do
@@ -300,7 +334,18 @@ pvesm status | awk '$1 == "local-lvm" && $3 == "active" { found=1 } END { exit !
   exit 1
 }
 echo 'PASS: local-lvm is active.'
+exit 0
 GUEST
+    if (( guest_rc == 0 )); then
+      break
+    fi
+    if ! retryable_ssh_rc "$guest_rc"; then
+      fail "boot2 guest verification failed with status $guest_rc"
+    fi
+    echo "boot2: SSH session exited $guest_rc; retrying in 15 seconds ($try/10)" >&2
+    sleep 15
+  done
+  (( guest_rc == 0 )) || fail "boot2 guest verification did not complete (last status $guest_rc)"
   command -v curl >/dev/null 2>&1 || fail 'curl is required for the host-side Web UI check'
   curl -kfsS -o /dev/null "https://127.0.0.1:$web_port/" || fail "host-forwarded Web UI failed at https://127.0.0.1:$web_port/"
   echo "PASS: host can reach the guest Web UI at https://127.0.0.1:$web_port/"

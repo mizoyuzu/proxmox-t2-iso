@@ -12,12 +12,12 @@ DEVICES="$PARTMAN_ROOT/devices"
 TARGET_DIR="$DEVICES/=dev=nvme0n1"
 OTHER_DIR="$DEVICES/=dev=sda"
 STATE_DIR="$WORK/state"
-PARTMAN_CHOICES="$PARTMAN_ROOT/lib/partman/automatically_partition/biggest_free/choices"
-WRONG_CHOICES="$PARTMAN_ROOT/lib/partman/automatically_partition/20biggest_free/choices"
+PARTMAN_CHOICES="$PARTMAN_ROOT/lib/partman/automatically_partition/20biggest_free/choices"
+WRONG_CHOICES="$PARTMAN_ROOT/lib/partman/automatically_partition/biggest_free/choices"
 mkdir -p "$PARTMAN_ROOT" "$TARGET_DIR" "$OTHER_DIR" "$STATE_DIR"
 cp -R "$FIXTURE/." "$PARTMAN_ROOT/"
-[ -x "$PARTMAN_CHOICES" ] || { echo "FAIL: fixture is missing executable Debian biggest_free/choices" >&2; exit 1; }
-[ ! -e "$WRONG_CHOICES" ] || { echo "FAIL: fixture contains the invalid 20biggest_free path" >&2; exit 1; }
+[ -x "$PARTMAN_CHOICES" ] || { echo "FAIL: fixture is missing executable Debian 20biggest_free/choices" >&2; exit 1; }
+[ ! -e "$WRONG_CHOICES" ] || { echo "FAIL: fixture contains the invalid unnumbered biggest_free path" >&2; exit 1; }
 printf '%s\n' /dev/nvme0n1 > "$TARGET_DIR/device"
 printf '%s\n' gpt > "$TARGET_DIR/label"
 printf '%s\n' /dev/sda > "$OTHER_DIR/device"
@@ -48,13 +48,14 @@ sh -c '
   exit 1
 }
 
-# Debian partman-auto 177 puts this selector at automatically_partition/biggest_free,
-# not in a directory named after the _numbers value (20biggest_free).
+# Debian partman-auto 177 keeps this selector in the numbered menu directory
+# automatically_partition/20biggest_free; preseeding uses the name minus the
+# numeric prefix ("biggest_free"), but the executable lives at the numbered path.
 mv "$PARTMAN_CHOICES" "$WORK/choices"
 mkdir -p "${WRONG_CHOICES%/*}"
 cp "$WORK/choices" "$WRONG_CHOICES"
 if run_guard "$TARGET_DIR" 40000000000; then
-  echo "FAIL: guard accepted a selector available only at the wrong 20biggest_free path" >&2
+  echo "FAIL: guard accepted a selector available only at the wrong unnumbered biggest_free path" >&2
   exit 1
 else
   status=$?
@@ -102,4 +103,4 @@ fi
 [ "$status" -eq 255 ] || { cat "$WORK/output" >&2; echo "FAIL: changed-recipe exit was $status, expected 255" >&2; exit 1; }
 grep -q '27138 MB minimum' "$WORK/output"
 
-echo "PASS: fixture matches Debian biggest_free layout; wrong path and unsafe recipes fail; safe target passes"
+echo "PASS: fixture matches Debian 20biggest_free layout; wrong path and unsafe recipes fail; safe target passes"

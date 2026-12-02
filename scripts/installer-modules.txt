@@ -42,6 +42,7 @@ xhci_pci
 xhci_hcd
 typec
 typec_ucsi
+ucsi_acpi
 thunderbolt
 r8152
 usbnet
@@ -51,6 +52,10 @@ thunderbolt_net
 tg3
 e1000
 e1000e
+
+# Display: internal panel and installer console
+i915
+appletbdrm
 
 # Crypto used by storage/filesystems
 crc32c

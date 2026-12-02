@@ -214,26 +214,35 @@ if ! fakeroot -- bash -c 'set -euo pipefail; cd "$1"; gzip -dc "$2" | cpio -idm 
 fi
 rm -rf -- "$INITRD_VERIFY_DIR"
 
-# --- 3a. Both preseed files share one small cpio and one T2 initrd ---
-PRESEED_STAGE="$(mktemp -d "$WORK/preseed-stage.XXXXXX")"
+# --- 3a. One preseed cpio per install mode; distinct T2 initrds ---
+# Debian's initrd-preseed udeb auto-loads /preseed.cfg from the initrd root
+# regardless of the kernel command line. Sharing one initrd would therefore
+# leak the automatic recipe into the manual entry, so the automatic preseed
+# must never be present in the manual initrd.
+PRESEED_AUTO_STAGE="$(mktemp -d "$WORK/preseed-auto-stage.XXXXXX")"
+PRESEED_MANUAL_STAGE="$(mktemp -d "$WORK/preseed-manual-stage.XXXXXX")"
 PRESEED_VERIFY_DIR="$(mktemp -d "$WORK/preseed-verify.XXXXXX")"
-cp -- "$ROOT/preseed.cfg" "$PRESEED_STAGE/preseed.cfg"
-cp -- "$ROOT/preseed-manual.cfg" "$PRESEED_STAGE/preseed-manual.cfg"
+cp -- "$ROOT/preseed.cfg" "$PRESEED_AUTO_STAGE/preseed.cfg"
+cp -- "$ROOT/preseed-manual.cfg" "$PRESEED_MANUAL_STAGE/preseed-manual.cfg"
 SOURCE_DATE_EPOCH="$CPIO_SOURCE_DATE_EPOCH" "$ROOT/scripts/pack-reproducible-cpio.sh" \
-  "$PRESEED_STAGE" preseed.cfg preseed-manual.cfg > "$TREE/install.amd/preseed-initrd.cpio"
-chmod 0644 "$TREE/install.amd/preseed-initrd.cpio"
+  "$PRESEED_AUTO_STAGE" preseed.cfg > "$TREE/install.amd/preseed-auto.cpio"
+SOURCE_DATE_EPOCH="$CPIO_SOURCE_DATE_EPOCH" "$ROOT/scripts/pack-reproducible-cpio.sh" \
+  "$PRESEED_MANUAL_STAGE" preseed-manual.cfg > "$TREE/install.amd/preseed-manual.cpio"
+chmod 0644 "$TREE/install.amd/preseed-auto.cpio" "$TREE/install.amd/preseed-manual.cpio"
 
-# The packer sorts members bytewise, so compare the normalized set, not the
-# order the members were assembled in.
-PRESEED_MEMBERS="$(cpio -it < "$TREE/install.amd/preseed-initrd.cpio" | sed 's#^\./##' | LC_ALL=C sort)"
-if [[ "$PRESEED_MEMBERS" != $'preseed-manual.cfg\npreseed.cfg' ]]; then
-  echo "ERROR: preseed initrd must contain exactly preseed.cfg and preseed-manual.cfg, found: $PRESEED_MEMBERS" >&2
+if [[ "$(cpio -it < "$TREE/install.amd/preseed-auto.cpio" | sed 's#^\./##')" != "preseed.cfg" ]]; then
+  echo "ERROR: automatic preseed cpio must contain only preseed.cfg" >&2
   exit 1
 fi
-(cd "$PRESEED_VERIFY_DIR" && cpio -idm --quiet < "$TREE/install.amd/preseed-initrd.cpio")
+if [[ "$(cpio -it < "$TREE/install.amd/preseed-manual.cpio" | sed 's#^\./##')" != "preseed-manual.cfg" ]]; then
+  echo "ERROR: manual preseed cpio must contain only preseed-manual.cfg" >&2
+  exit 1
+fi
+(cd "$PRESEED_VERIFY_DIR" && cpio -idm --quiet < "$TREE/install.amd/preseed-auto.cpio")
+(cd "$PRESEED_VERIFY_DIR" && cpio -idm --quiet < "$TREE/install.amd/preseed-manual.cpio")
 for preseed in preseed.cfg preseed-manual.cfg; do
   if ! cmp -s -- "$ROOT/$preseed" "$PRESEED_VERIFY_DIR/$preseed"; then
-    echo "ERROR: preseed initrd contents differ from $ROOT/$preseed" >&2
+    echo "ERROR: preseed cpio contents differ from $ROOT/$preseed" >&2
     exit 1
   fi
 done
@@ -259,23 +268,27 @@ if grep -Eq '^d-i partman-auto/|^d-i partman/choose_partition select finish|^d-i
   exit 1
 fi
 
-cat -- "$TREE/install.amd/preseed-initrd.cpio" "$TREE/install.amd/initrd.gz" > "$TREE/install.amd/initrd-t2"
-chmod 0644 "$TREE/install.amd/initrd-t2"
-PRESEED_INITRD_SIZE="$(stat -c '%s' "$TREE/install.amd/preseed-initrd.cpio")"
-T2_INITRD_SIZE="$(stat -c '%s' "$TREE/install.amd/initrd-t2")"
-if [[ "$(head -c 6 "$TREE/install.amd/preseed-initrd.cpio")" != "070701" ]] ||
-   [[ "$(head -c 6 "$TREE/install.amd/initrd-t2")" != "070701" ]] ||
-   ! cmp -n "$PRESEED_INITRD_SIZE" -- "$TREE/install.amd/preseed-initrd.cpio" "$TREE/install.amd/initrd-t2" ||
-   ! tail -c "+$((PRESEED_INITRD_SIZE + 1))" "$TREE/install.amd/initrd-t2" | cmp - "$TREE/install.amd/initrd.gz" ||
-   (( T2_INITRD_SIZE != PRESEED_INITRD_SIZE + $(stat -c '%s' "$TREE/install.amd/initrd.gz") )); then
-  echo "ERROR: combined T2 initrd is not the two-preseed cpio followed by the main initrd" >&2
-  exit 1
-fi
-if (( T2_INITRD_SIZE > INITRD_MAX_BYTES + PRESEED_INITRD_SIZE )); then
-  echo "ERROR: combined T2 initrd exceeds the configured size cap" >&2
-  exit 1
-fi
-rm -rf -- "$PRESEED_STAGE" "$PRESEED_VERIFY_DIR"
+for mode in auto manual; do
+  cpio_file="$TREE/install.amd/preseed-$mode.cpio"
+  combined="$TREE/install.amd/initrd-t2$mode"
+  cat -- "$cpio_file" "$TREE/install.amd/initrd.gz" > "$combined"
+  chmod 0644 "$combined"
+  cpio_size="$(stat -c '%s' "$cpio_file")"
+  combined_size="$(stat -c '%s' "$combined")"
+  if [[ "$(head -c 6 "$cpio_file")" != "070701" ]] ||
+     [[ "$(head -c 6 "$combined")" != "070701" ]] ||
+     ! cmp -n "$cpio_size" -- "$cpio_file" "$combined" ||
+     ! tail -c "+$((cpio_size + 1))" "$combined" | cmp - "$TREE/install.amd/initrd.gz" ||
+     (( combined_size != cpio_size + $(stat -c '%s' "$TREE/install.amd/initrd.gz") )); then
+    echo "ERROR: initrd-t2$mode is not preseed-$mode.cpio followed by the main initrd" >&2
+    exit 1
+  fi
+  if (( combined_size > INITRD_MAX_BYTES + cpio_size )); then
+    echo "ERROR: initrd-t2$mode exceeds the configured size cap" >&2
+    exit 1
+  fi
+done
+rm -rf -- "$PRESEED_AUTO_STAGE" "$PRESEED_MANUAL_STAGE" "$PRESEED_VERIFY_DIR"
 
 # --- 4. GRUB / isolinux: preserve normal install as the safe default ---
 # Debian 13.8.0 amd64's top-level entries start with Graphical install, Install.
@@ -302,12 +315,12 @@ set timeout=30
 menuentry --hotkey=t 'Automated install (T2 Proxmox) - uses largest free space' {
     set background_color=black
     linux    /install.amd/vmlinuz auto=true priority=critical preseed/file=/preseed.cfg --- quiet
-    initrd   /install.amd/initrd-t2
+    initrd   /install.amd/initrd-t2auto
 }
 menuentry --hotkey=m 'Manual partition install (T2 Proxmox)' {
     set background_color=black
     linux    /install.amd/vmlinuz auto=true priority=medium preseed/file=/preseed-manual.cfg --- quiet
-    initrd   /install.amd/initrd-t2
+    initrd   /install.amd/initrd-t2manual
 }
 """
 with open(path, "w", encoding="utf-8") as config:
@@ -394,10 +407,12 @@ open(path, "w", encoding="utf-8").write(src)
 lines, parsed_entries = menuentries(src)
 entries = [(entry, top_level) for _start, _end, entry, top_level in parsed_entries]
 if (src.count("--hotkey=t"), src.count("--hotkey=m"), src.count("preseed/file"),
-        src.count("/preseed.cfg"), src.count("/preseed-manual.cfg"), src.count("/install.amd/initrd-t2")) != (1, 1, 2, 1, 1, 2):
-    raise SystemExit("ERROR: GRUB must contain one auto/manual hotkey, one path per preseed, and two references to the shared initrd")
+        src.count("/preseed.cfg"), src.count("/preseed-manual.cfg"),
+        src.count("/install.amd/initrd-t2auto"), src.count("/install.amd/initrd-t2manual")) != (1, 1, 2, 1, 1, 1, 1):
+    raise SystemExit("ERROR: GRUB must contain one auto/manual hotkey, one path per preseed, and one reference per T2 initrd")
 
-t2_entries = [(entry, top_level) for entry, top_level in entries if "preseed/file" in entry or "/install.amd/initrd-t2" in entry]
+t2_entries = [(entry, top_level) for entry, top_level in entries
+              if "preseed/file" in entry or "initrd-t2auto" in entry or "initrd-t2manual" in entry]
 auto_title = "Automated install (T2 Proxmox) - uses largest free space"
 manual_title = "Manual partition install (T2 Proxmox)"
 if len(t2_entries) != 2 or any(not top_level for _entry, top_level in t2_entries):
@@ -408,12 +423,14 @@ if len(auto_entries) != 1 or len(manual_entries) != 1:
     raise SystemExit("ERROR: GRUB must contain exactly one auto and one manual preseed entry")
 if (not re.search(r"(?m)^\s*menuentry\s+--hotkey=t\s+'" + re.escape(auto_title) + r"'\s*\{", auto_entries[0]) or
         "auto=true priority=critical preseed/file=/preseed.cfg --- quiet" not in auto_entries[0] or
-        "/install.amd/initrd-t2" not in auto_entries[0]):
+        "/install.amd/initrd-t2auto" not in auto_entries[0] or
+        "initrd-t2manual" in auto_entries[0]):
     raise SystemExit("ERROR: T2 automatic GRUB entry has incorrect title, boot arguments, or initrd")
 if (not re.search(r"(?m)^\s*menuentry\s+--hotkey=m\s+'" + re.escape(manual_title) + r"'\s*\{", manual_entries[0]) or
         "auto=true priority=medium preseed/file=/preseed-manual.cfg --- quiet" not in manual_entries[0] or
-        "/install.amd/initrd-t2" not in manual_entries[0]):
-    raise SystemExit("ERROR: T2 manual GRUB entry has incorrect title, boot arguments, or shared initrd")
+        "/install.amd/initrd-t2manual" not in manual_entries[0] or
+        "initrd-t2auto" in manual_entries[0]):
+    raise SystemExit("ERROR: T2 manual GRUB entry has incorrect title, boot arguments, or initrd")
 
 install_entries = [entry for entry, _top_level in entries if re.search(r"(?m)^\s*menuentry\s+--hotkey=i\s+'Install'", entry)]
 if (len(install_entries) != 1 or not re.search(r"(?m)^\s*linux\s+/install\.amd/vmlinuz(?:\s|$)", install_entries[0]) or
@@ -443,15 +460,15 @@ cat >> "$TREE/isolinux/txt.cfg" <<'EOF'
 label t2auto
  menu label ^T2 automated install (largest free space)
  kernel /install.amd/vmlinuz
- append auto=true priority=critical preseed/file=/preseed.cfg initrd=/install.amd/initrd-t2 --- quiet
+ append auto=true priority=critical preseed/file=/preseed.cfg initrd=/install.amd/initrd-t2auto --- quiet
 
 label t2manual
  menu label ^Manual partition install (T2 Proxmox)
  kernel /install.amd/vmlinuz
- append auto=true priority=medium preseed/file=/preseed-manual.cfg initrd=/install.amd/initrd-t2 --- quiet
+ append auto=true priority=medium preseed/file=/preseed-manual.cfg initrd=/install.amd/initrd-t2manual --- quiet
 EOF
 
-# Verify isolinux gates the shared initrd and each preseed to its matching T2 label.
+# Verify isolinux keeps each mode's preseed and initrd together and isolated.
 python3 - "$TREE/isolinux" <<'PYEOF'
 import re
 import sys
@@ -515,16 +532,20 @@ t2manual_entries = [body for name, body in label_bodies if name == "t2manual"]
 if len(t2auto_entries) != 1 or len(t2manual_entries) != 1:
     raise SystemExit("ERROR: isolinux t2auto and t2manual labels must each exist exactly once")
 if (combined.count("preseed/file") != 2 or combined.count("/preseed.cfg") != 1 or
-        combined.count("/preseed-manual.cfg") != 1 or combined.count("/install.amd/initrd-t2") != 2):
-    raise SystemExit("ERROR: isolinux must have one path per preseed and two references to the shared initrd")
+        combined.count("/preseed-manual.cfg") != 1 or
+        combined.count("/install.amd/initrd-t2auto") != 1 or
+        combined.count("/install.amd/initrd-t2manual") != 1):
+    raise SystemExit("ERROR: isolinux must have one path per preseed and one reference per T2 initrd")
 if ("preseed/file=/preseed.cfg" not in t2auto_entries[0] or
-        "initrd=/install.amd/initrd-t2" not in t2auto_entries[0] or
+        "initrd=/install.amd/initrd-t2auto" not in t2auto_entries[0] or
+        "initrd-t2manual" in t2auto_entries[0] or
         not re.search(r"(?m)^\s*kernel\s+/install\.amd/vmlinuz\s*$", t2auto_entries[0])):
-    raise SystemExit("ERROR: isolinux t2auto label must keep its preseed and the shared T2 initrd")
+    raise SystemExit("ERROR: isolinux t2auto label must keep its preseed and the automatic T2 initrd")
 if ("preseed/file=/preseed-manual.cfg" not in t2manual_entries[0] or
-        "initrd=/install.amd/initrd-t2" not in t2manual_entries[0] or
+        "initrd=/install.amd/initrd-t2manual" not in t2manual_entries[0] or
+        "initrd-t2auto" in t2manual_entries[0] or
         not re.search(r"(?m)^\s*kernel\s+/install\.amd/vmlinuz\s*$", t2manual_entries[0])):
-    raise SystemExit("ERROR: isolinux t2manual label must keep its preseed and the shared T2 initrd")
+    raise SystemExit("ERROR: isolinux t2manual label must keep its preseed and the manual T2 initrd")
 if any("preseed/file" in body or "initrd-t2" in body for name, body in label_bodies if name not in ("t2auto", "t2manual")):
     raise SystemExit("ERROR: stock isolinux labels must not use preseed or combined initrd")
 install_labels = [body for name, body in label_bodies if name == "install"]

@@ -57,9 +57,15 @@ main() {
     /^#/ { print; next }
     {
       output = $1
+      kept = 0
       for (i = 2; i <= NF; i++)
-        if ($i != "pve-mbp" && $i != "pve-mbp.local") output = output " " $i
-      if (output != "") print output
+        if ($i != "pve-mbp" && $i != "pve-mbp.local") {
+          output = output " " $i
+          kept = 1
+        }
+      # Drop lines that only mapped the managed hostname instead of leaving
+      # an address-only line that no lookup can use.
+      if (kept) print output
     }
   ' "$HOSTS_FILE" > "$hosts_tmp"
   chmod --reference="$HOSTS_FILE" "$hosts_tmp"

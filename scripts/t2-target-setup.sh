@@ -87,7 +87,9 @@ create_auto_vg() {
   is_block_device "$pv" || fail "$pv is not a block device."
   assert_not_mounted "$pv"
   if signature_type=$(blkid -p -o value -s TYPE "$pv" 2>/dev/null); then
-    fail "filesystem or PV signature (${signature_type:-unknown}) found on $pv; refusing to overwrite it."
+    # blkid exits 0 with an empty TYPE when it only found PART_ENTRY_* tokens
+    # (a bare partition, seen in the VM dry run); only a real TYPE is a signature.
+    [ -z "$signature_type" ] || fail "filesystem or PV signature ($signature_type) found on $pv; refusing to overwrite it."
   else
     signature_status=$?
     [ "$signature_status" -eq 2 ] || fail "could not safely inspect signatures on $pv (blkid exit=$signature_status)."
@@ -127,8 +129,8 @@ create_or_check_manual_vg() {
   assert_not_mounted "$pv"
   if signature_type=$(blkid -p -o value -s TYPE "$pv" 2>/dev/null); then
     case "$signature_type" in
-      LVM2_member) ;;
-      *) fail "filesystem signature (${signature_type:-unknown}) found on PV $pv; refusing to modify it." ;;
+      ''|LVM2_member) ;;
+      *) fail "filesystem signature ($signature_type) found on PV $pv; refusing to modify it." ;;
     esac
   else
     signature_status=$?
@@ -157,7 +159,7 @@ esac
 mkdir -p "$STAGING_DIR"
 cp -- "$1" "$STAGING_DIR/"
 log "Installing kernel package ${1##*/}."
-"$IN_TARGET" sh -c 'DEBIAN_FRONTEND=noninteractive apt-get install -y /tmp/t2-debs/*.deb'
+"$IN_TARGET" sh -c 'DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends /tmp/t2-debs/*.deb'
 
 kernel_count=0
 KERNEL_IMAGE=

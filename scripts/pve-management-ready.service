@@ -1,13 +1,15 @@
 [Unit]
 Description=Verify first-boot Proxmox management readiness
-After=network-online.target ssh.service pve-cluster.service pvedaemon.service pveproxy.service pvestatd.service
+After=first-boot-proxmox.service network-online.target ssh.service pve-cluster.service pvedaemon.service pveproxy.service pvestatd.service
 Wants=network-online.target
 ConditionPathExists=/var/lib/first-boot-proxmox.done
 ConditionPathExists=/var/lib/first-boot-proxmox.status
 StartLimitIntervalSec=0
 
 [Service]
-Type=oneshot
+# Type=oneshot forbids Restart=, so retry-on-failure needs a process service.
+Type=simple
+RemainAfterExit=yes
 ExecStart=/usr/local/sbin/verify-pve-management-ready.sh
 Restart=on-failure
 RestartSec=30s

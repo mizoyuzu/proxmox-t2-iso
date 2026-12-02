@@ -46,7 +46,7 @@ GitHub Actions の `build-iso` は `FIRMWARE_DIR` 未設定で実行され、フ
 ### 起動メニュー
 
 - GRUB は通常の **Install** をデフォルトにし、タイムアウトは 30 秒です。自動インストールはデフォルトでは起動しません。
-- `/install.amd/preseed-initrd.cpio` に auto/manual 両方の preseed を収録し、単一の `/install.amd/initrd-t2` を共有します。GRUB hotkey `t` は自動、`m` は手動パーティションです。BIOS/isolinux にも同じ選択肢があります。
+- preseed はモードごとに分離します。自動用の `/install.amd/preseed-auto.cpio`（`preseed.cfg` のみ）と手動用の `/install.amd/preseed-manual.cpio`（`preseed-manual.cfg` のみ）を、それぞれ `/install.amd/initrd.gz` に連結した `initrd-t2auto` / `initrd-t2manual` を GRUB と isolinux の各項目が個別に使います。Debian の initrd-preseed は initrd 直下の `/preseed.cfg` を無条件に読み込むため、共有 initrd では自動用 partman 設定が手動モードへ漏れます。GRUB hotkey `t` は自動、`m` は手動パーティションです。BIOS/isolinux にも同じ選択肢があります。
 - 既定の stock **Install** は preseed なしで、誤操作時も自動でディスクを書き換えません。Graphical install / Advanced options も T2 preseed を使いません。
 
 ### preseed のディスク設計
