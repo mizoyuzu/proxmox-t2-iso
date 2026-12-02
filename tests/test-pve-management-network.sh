@@ -139,6 +139,19 @@ cmp -s "$TEST_ROOT/legacy-extra/before" "$TEST_ROOT/legacy-extra/etc/network/int
 test -f "$TEST_ROOT/legacy-extra/etc/network/interfaces.d/vmbr0"
 test ! -e "$TEST_ROOT/legacy-extra/etc/network/interfaces.d-vmbr0.first-boot-proxmox.bak"
 
+# ifupdown2 recognizes stanza keywords regardless of indentation, so an
+# indented extra interface must be rejected as well.
+new_root legacy-indented
+printf 'auto vmbr0\niface vmbr0 inet dhcp\n    bridge-ports enp2s0\n    bridge-stp off\n    bridge-fd 0\n    iface vmbr1 inet static\n        address 198.51.100.3/24\n' > "$TEST_ROOT/legacy-indented/etc/network/interfaces.d/vmbr0"
+cp "$TEST_ROOT/legacy-indented/etc/network/interfaces" "$TEST_ROOT/legacy-indented/before"
+if run_configure "$TEST_ROOT/legacy-indented" enp2s0 192.0.2.25 >/dev/null 2>&1; then
+  printf 'FAIL: migrated a legacy bridge file with an indented extra interface.\n' >&2
+  exit 1
+fi
+cmp -s "$TEST_ROOT/legacy-indented/before" "$TEST_ROOT/legacy-indented/etc/network/interfaces"
+test -f "$TEST_ROOT/legacy-indented/etc/network/interfaces.d/vmbr0"
+test ! -e "$TEST_ROOT/legacy-indented/etc/network/interfaces.d-vmbr0.first-boot-proxmox.bak"
+
 # A failed replacement restores this attempt's input, not a stale historical
 # backup that predates an operator edit.
 new_root rollback

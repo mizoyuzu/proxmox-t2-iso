@@ -133,12 +133,16 @@ bridge_mac() {
 # The old script wrote this file with only the vmbr0 stanza. Migration moves the
 # whole file out of interfaces.d, so refuse any file that defines more than the
 # generated stanza; otherwise unrelated interfaces (e.g. vmbr1) would vanish.
+# ifupdown2 recognizes stanza keywords regardless of leading indentation, so
+# reject other definitions before skipping the generated stanza's options.
 legacy_bridge_is_exclusive() {
   local file=$1
   awk '
     /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
     $1 == "auto" && $2 == "vmbr0" && NF == 2 { next }
     $1 == "iface" && $2 == "vmbr0" && NF == 4 { in_vmbr=1; next }
+    $1 == "iface" || $1 == "auto" || $1 == "allow-hotplug" || $1 == "mapping" ||
+      $1 == "source" || $1 == "source-directory" { bad=1; next }
     in_vmbr && /^[[:space:]]/ { next }
     { bad=1 }
     END { exit bad }
