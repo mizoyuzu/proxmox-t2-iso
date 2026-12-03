@@ -320,6 +320,11 @@ if [ -d "$ROOT_PREFIX/lib/firmware/brcm" ]; then
 else
   warn 'Broadcom firmware directory is absent; this is informational for the wired-Ethernet bring-up path.'
 fi
+if [ -r "$ROOT_PREFIX/lib/firmware/rtl_nic/rtl8156b-2.fw" ]; then
+  info 'RTL8156B firmware is available at /lib/firmware/rtl_nic/rtl8156b-2.fw.'
+else
+  info 'RTL8156B firmware is absent; it is required only when using an RTL8156B adapter (public/CI images omit optional firmware).'
+fi
 
 if [ "$FAIL_COUNT" -eq 0 ]; then
   result=PASS

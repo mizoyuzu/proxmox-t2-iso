@@ -51,7 +51,7 @@ EOF
 chmod 0755 "$BIN"/*
 
 make_fixture() {
-  local root=$1 secureboot=${2:-0} modules=${3:-1} wired=${4:-1}
+  local root=$1 secureboot=${2:-0} modules=${3:-1} wired=${4:-1} rtl_firmware=${5:-0}
   mkdir -p "$root/sys/class/dmi/id" "$root/sys/firmware/efi/efivars" \
     "$root/proc/bus/input" "$root/sys/class/nvme/nvme0" \
     "$root/sys/class/net/wlan0/wireless" "$root/lib/firmware"
@@ -81,6 +81,10 @@ EOF
     printf '1\n' > "$root/sys/class/net/enx-test/carrier"
     ln -s ../../../../bus/usb/drivers/r8152 "$root/sys/class/net/enx-test/device/driver"
   fi
+  if [[ $rtl_firmware == 1 ]]; then
+    mkdir -p "$root/lib/firmware/rtl_nic"
+    printf 'fixture-only firmware marker\n' > "$root/lib/firmware/rtl_nic/rtl8156b-2.fw"
+  fi
   printf '1\n' > "$root/sys/class/net/wlan0/carrier"
 }
 
@@ -104,6 +108,7 @@ fi
 grep -q '^PASS: DMI product_name is MacBookPro15,1' "$WORK/normal.log"
 grep -q '^PASS: Required T2 module t2bce_core is loaded' "$WORK/normal.log"
 grep -q '^PASS: Wired interface enx-test reports carrier=1' "$WORK/normal.log"
+grep -q '^INFO: RTL8156B firmware is absent; it is required only when using an RTL8156B adapter' "$WORK/normal.log"
 grep -q '^SUMMARY: PASS:' "$WORK/normal.log"
 test ! -e "$WORK/normal/root/t2-hardware-preflight.txt"
 
@@ -136,6 +141,16 @@ if ! run_preflight "$WORK/secureboot/root" > "$WORK/secureboot.log" 2>&1; then
 fi
 grep -q '^WARN: Secure Boot is enabled (SecureBoot efivar value 1)' "$WORK/secureboot.log"
 grep -q '^SUMMARY: PASS:' "$WORK/secureboot.log"
+
+mkdir -p "$WORK/rtl-firmware/root"
+make_fixture "$WORK/rtl-firmware/root" 0 1 1 1
+if ! run_preflight "$WORK/rtl-firmware/root" > "$WORK/rtl-firmware.log" 2>&1; then
+  cat "$WORK/rtl-firmware.log" >&2
+  echo 'FAIL: RTL8156B firmware fixture should pass preflight.' >&2
+  exit 1
+fi
+grep -q '^INFO: RTL8156B firmware is available at /lib/firmware/rtl_nic/rtl8156b-2.fw' \
+  "$WORK/rtl-firmware.log"
 
 mkdir -p "$WORK/report/root"
 make_fixture "$WORK/report/root"

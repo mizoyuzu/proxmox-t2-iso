@@ -1,9 +1,10 @@
 #!/bin/bash
 # remaster-iso.sh — 公式 Debian 13 netinst ISO を T2 用にリマスターする
 #
-# FIRMWARE_DIR を指定した場合は、そのディレクトリの内容を
-# /t2/firmware/brcm/ に追加する (インストーラ initrd には入れない)。
-# Apple ファームウェアを公開リポジトリへコミットしないこと。
+# FIRMWARE_DIR は brcm/ や rtl_nic/ などを含む firmware ルート。
+# 指定時はサブディレクトリ構造を /t2/firmware/ と installer initrd の
+# /lib/firmware/ の両方へ保って追加する。Apple/Realtek firmware を
+# 公開リポジトリへコミットしないこと。
 set -euo pipefail
 
 DEBIAN_ISO="${DEBIAN_ISO:?DEBIAN_ISO is required}"
@@ -65,6 +66,7 @@ for required_file in \
   scripts/pack-reproducible-cpio.sh \
   scripts/installer-modules.txt \
   scripts/stage-installer-modules.sh \
+  scripts/stage-firmware.sh \
   scripts/t2-target-setup.sh; do
   if [[ ! -f "$ROOT/$required_file" ]]; then
     echo "ERROR: required installer helper is missing: $ROOT/$required_file" >&2
@@ -102,6 +104,11 @@ fi
 if [[ -n "${FIRMWARE_DIR:-}" && ! -d "$FIRMWARE_DIR" ]]; then
   echo "ERROR: FIRMWARE_DIR is set but is not a directory: $FIRMWARE_DIR" >&2
   exit 1
+fi
+if [[ -n "${FIRMWARE_DIR:-}" ]]; then
+  FIRMWARE_DIR="$(cd -- "$FIRMWARE_DIR" && pwd -P)"
+else
+  FIRMWARE_DIR=
 fi
 if [[ -n "${SSH_AUTHORIZED_KEYS_FILE:-}" && ! -f "$SSH_AUTHORIZED_KEYS_FILE" ]]; then
   echo "ERROR: SSH_AUTHORIZED_KEYS_FILE is set but is not a regular file: $SSH_AUTHORIZED_KEYS_FILE" >&2
@@ -179,17 +186,25 @@ kver="$4"
 kernel_extract="$5"
 stage_script="$6"
 pack_script="$7"
+firmware_dir="$8"
+firmware_payload="$9"
+firmware_initrd="${10}"
+stage_firmware_script="${11}"
 
 cd "$initrd_dir"
 gzip -dc "$initrd_gz" | cpio -idm --quiet
 rm -f -- preseed.cfg preseed-manual.cfg
 "$stage_script" "$kernel_extract" "$kver" "$initrd_dir"
 
-# brcm firmware is post-install payload only, never part of the installer initrd.
-rm -rf -- lib/firmware/brcm
+# The source initrd may contain distribution firmware. Keep the public/CI image
+# firmware-free, and add only the explicitly supplied private firmware tree.
+rm -rf -- lib/firmware "$firmware_payload"
+if [[ -n "$firmware_dir" ]]; then
+  "$stage_firmware_script" "$firmware_dir" "$firmware_payload" "$firmware_initrd"
+fi
 
 "$pack_script" "$initrd_dir" | gzip -n -9 > "$initrd_gz"
-' bash "$INITRD_DIR" "$TREE/install.amd/initrd.gz" "$MODULES_DIR" "$KVER_FULL" "$KEX" "$ROOT/scripts/stage-installer-modules.sh" "$ROOT/scripts/pack-reproducible-cpio.sh"
+' bash "$INITRD_DIR" "$TREE/install.amd/initrd.gz" "$MODULES_DIR" "$KVER_FULL" "$KEX" "$ROOT/scripts/stage-installer-modules.sh" "$ROOT/scripts/pack-reproducible-cpio.sh" "$FIRMWARE_DIR" "$TREE/t2/firmware" "$INITRD_DIR/lib/firmware" "$ROOT/scripts/stage-firmware.sh"
 
 INITRD_MAX_BYTES="${T2_INITRD_MAX_BYTES:-209715200}"
 [[ "$INITRD_MAX_BYTES" =~ ^[0-9]+$ ]] || { echo "ERROR: invalid T2_INITRD_MAX_BYTES: $INITRD_MAX_BYTES" >&2; exit 1; }
@@ -585,12 +600,10 @@ cp -- "$ROOT/scripts/first-boot-proxmox.service" "$TREE/t2/systemd/first-boot-pr
 cp -- "$ROOT/scripts/pve-management-ready.service" "$TREE/t2/systemd/pve-management-ready.service"
 cp -- "$ROOT/scripts/pve-cluster-hosts-sync.conf" "$TREE/t2/systemd/pve-cluster-hosts-sync.conf"
 
-if [[ -n "${FIRMWARE_DIR:-}" ]]; then
-  mkdir -p "$TREE/t2/firmware/brcm"
-  cp -a "$FIRMWARE_DIR"/. "$TREE/t2/firmware/brcm/"
-  echo "Firmware included in post-install payload from FIRMWARE_DIR=$FIRMWARE_DIR"
+if [[ -n "$FIRMWARE_DIR" ]]; then
+  echo "Firmware included in installer initrd and post-install payload from FIRMWARE_DIR=$FIRMWARE_DIR"
 else
-  echo "NOTE: FIRMWARE_DIR is unset/empty; /t2/firmware/brcm is omitted per public-repository firmware policy."
+  echo "NOTE: FIRMWARE_DIR is unset/empty; installer and post-install firmware are omitted per public-repository firmware policy."
 fi
 
 if [[ -n "${SSH_AUTHORIZED_KEYS_FILE:-}" ]]; then

@@ -32,14 +32,14 @@ gh release download <kernel-tag> --pattern '*.deb' --pattern SHA256SUMS --dir de
 
 オプションの環境変数:
 
-- `FIRMWARE_DIR=/path/brcm`: ローカルの私的ビルドに限り、Broadcom ファームウェアを ISO の `/t2/firmware/brcm/` に追加します。
+- `FIRMWARE_DIR=/path/to/firmware-root`: `brcm/`、`rtl_nic/` などのサブディレクトリを持つファームウェアのルートを指定します。ローカルの私的ビルドに限り、その構造を保ったまま `/t2/firmware/` と installer initrd の `/lib/firmware/` に追加します。
 - `SSH_AUTHORIZED_KEYS_FILE=/path/authorized_keys`: 任意の SSH 公開鍵ファイルを ISO に同梱し、インストール先の `/root/.ssh/authorized_keys` に配置します。
 
 ## ファームウェア方針
 
-Apple ファームウェアのバイナリは、再配布条件が確認できていないため、公開リポジトリにも公開 ISO にも含めません。`firmware/` に置くのは SHA-256 目録のみです。Wi-Fi ファームウェアをインストーラ initrd に含めることもありません。
+Apple/Realtek ファームウェアのバイナリは、再配布条件が確認できていないため、公開リポジトリにも公開 ISO にも含めません。`firmware/` に置くのは SHA-256 目録のみです。RTL8156B をインストーラ中に使う場合は `rtl_nic/rtl8156b-2.fw` が必要です。ローカルの私的ビルドでは `FIRMWARE_DIR` にこのファイルを含む firmware ルートを指定し、installer initrd と post-install payload の両方へ同じ相対パスで収録します。
 
-GitHub Actions の `build-iso` は `FIRMWARE_DIR` 未設定で実行され、ファームウェアなし ISO を作ります。workflow はその旨を `NOTE` と Step Summary の両方に表示します。私的なローカルビルドで `FIRMWARE_DIR` を指定した場合は `/t2/firmware/brcm/` に同梱し、インストーラの `late_command` が `/target/lib/firmware/brcm/` に配置する設計です。ローカル生成物を公開・配布しないでください。
+GitHub Actions の `build-iso` は `FIRMWARE_DIR` 未設定で実行され、そこから供給する追加 firmware を installer initrd と `/t2/firmware/` のどちらにも含めません。workflow は公開/CI ISO に Apple/Realtek firmware を含めない方針を `NOTE` と Step Summary の両方に表示します。私的なローカルビルドで `FIRMWARE_DIR` を指定した場合は、installer initrd の `/lib/firmware/<サブディレクトリ>/` と ISO payload の `/t2/firmware/<サブディレクトリ>/` に配置し、インストーラの `late_command` が `/target/lib/firmware/` 以下へ構造を保ってコピーします。ローカル生成物を公開・配布しないでください。
 
 ## インストール選択とパーティション設計
 
@@ -70,7 +70,7 @@ GitHub Actions の `build-iso` は `FIRMWARE_DIR` 未設定で実行され、フ
 2. ISO の kernel image `.deb` のみを in-target でインストールし、`vmlinuz-*-pve-t2` と対応 initrd を確認。
 3. T2 modules を initramfs に追加し、`update-initramfs`。GRUB cmdline に `intel_iommu=on iommu=pt pcie_ports=compat` を設定。
 4. first-boot、network/readiness scripts、systemd units と `pve-cluster` hostname 同期 drop-in を配置・enable。
-5. SSH drop-in と任意の `authorized_keys`、ローカル ISO に含まれる場合のみ Broadcom firmware を配置。
+5. SSH drop-in と任意の `authorized_keys`、ローカル ISO に含まれる場合のみ `/t2/firmware/` 以下の firmware tree を `/target/lib/firmware/` へ配置。
 6. staging deb を削除し、ログを `/var/log/t2-target-setup.log` に保存。
 
 処理失敗を握りつぶさないよう `set -e` で停止させる設計です。パスワード、秘密鍵、Wi-Fi 認証情報を preseed やスクリプトへ平文で書きません。
@@ -80,7 +80,7 @@ GitHub Actions の `build-iso` は `FIRMWARE_DIR` 未設定で実行され、フ
 - SSH ログインは、インストーラの対話画面で設定する root パスワードを基本経路とします。作成するユーザーは root のみで、SSH はインストール直後から有効です。**root password authentication を許可することは、この個人用セットアップで受け入れるリスクです。信頼できるローカル LAN からのみ接続し、インターネットへ公開したり router の port forwarding を設定したりしないでください。**
 - root の SSH 公開鍵を追加する場合は `SSH_AUTHORIZED_KEYS_FILE` を指定します。これは現在の設定では password authentication に加えて鍵を許可するもので、パスワード認証を無効化はしません。秘密鍵は ISO に入れず、パスワードも文書・preseed に記載しません。
 - インストーラのネットワークは USB/Thunderbolt 有線 Ethernet アダプタを前提とします。Wi-Fi SSID/認証情報を preseed しません。
-- USB Ethernet 用の `r8152` を含めます。ISO リマスターは `scripts/installer-modules.txt` から `modprobe --show-depends` で依存を解決し、必要な modules だけを installer initrd に入れて `depmod` します。カーネル全体の module tree はコピーしません。
+- USB Ethernet 用の `r8152` を含めます。RTL8156B adapter は `rtl_nic/rtl8156b-2.fw` firmware も必要です。ISO リマスターは `scripts/installer-modules.txt` から `modprobe --show-depends` で依存を解決し、必要な modules だけを installer initrd に入れて `depmod` します。カーネル全体の module tree はコピーしません。公開/CI ISO は追加 firmware を含まないため、RTL8156B を使う個人用 ISO では `FIRMWARE_DIR` を設定してください。
 - 初回起動時は IPv4 default route の device と source address から、有線 uplink を特定します。carrier の列挙順には依存せず、T2 内部 NCM 仮想 NIC も除外します。使える有線 default route がなければ first-boot は失敗を記録します。
 - Proxmox と `ifupdown2` の導入が終わったあと、`vmbr0` と `bridge-ports <nic>` を `/etc/network/interfaces` 本体へ追加します。既存の NIC DHCP stanza は `inet manual` に変えます。Proxmox の API/UI が読む main file に設定し、`ifquery -i <candidate> vmbr0` と main file の再読込を確認します。前の版が作った `interfaces.d/vmbr0` は完全一致する場合だけ main file へ移します。独自の `vmbr0` は上書きせず、内容をログに出して停止します。
 - bridge は初回起動中に live reload せず、次の reboot で有効化します。初回起動中に選んだ DHCP IP を `/etc/hosts` へ設定し、次の boot では `pve-cluster` の起動前に `vmbr0` の DHCP IPv4 lease に追随します。lease が30秒以内に来ない場合は既存の hosts mapping を保持し、PVE 起動を止めません。

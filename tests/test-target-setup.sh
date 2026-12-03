@@ -81,6 +81,8 @@ make_case() {
   mkdir -p "$case_root/target/boot/efi" "$case_root/target/etc/default" \
     "$case_root/target/etc/initramfs-tools" "$case_root/cdrom/t2/debs" \
     "$case_root/cdrom/t2/scripts" "$case_root/cdrom/t2/systemd" \
+    "$case_root/cdrom/t2/firmware/brcm/nested" \
+    "$case_root/cdrom/t2/firmware/rtl_nic" \
     "$case_root/udev" "$case_root/sys/class/block/nvme0n1"
   printf 'UUID=root / ext4 defaults 0 1\nUUID=boot /boot ext4 defaults 0 2\nUUID=efi /boot/efi vfat defaults 0 2\nUUID=swap none swap sw 0 0\n' > "$case_root/target/etc/fstab"
   printf 'GRUB_DEFAULT=0\nGRUB_CMDLINE_LINUX_DEFAULT="quiet"\n' > "$case_root/target/etc/default/grub"
@@ -88,6 +90,8 @@ make_case() {
   printf '/dev/test-root %s ext4 rw 0 0\n/dev/test-boot %s ext4 rw 0 0\n' \
     "$case_root/target" "$case_root/target/boot" > "$case_root/proc-mounts"
   touch "$case_root/cdrom/t2/debs/proxmox-kernel-7.0.14-30-pve-t2_7.0.14-30_amd64.deb"
+  printf 'dummy Broadcom firmware\n' > "$case_root/cdrom/t2/firmware/brcm/nested/test.fw"
+  printf 'dummy RTL8156B firmware\n' > "$case_root/cdrom/t2/firmware/rtl_nic/rtl8156b-2.fw"
   for script in first-boot-proxmox.sh configure-pve-network.sh sync-pve-mbp-hosts.sh \
     verify-pve-management-ready.sh disable-pve-enterprise-source.sh; do
     cp "$ROOT/scripts/$script" "$case_root/cdrom/t2/scripts/$script"
@@ -120,6 +124,10 @@ assert_common_setup() {
   test -f "$case_root/target/etc/systemd/system/first-boot-proxmox.service"
   test -f "$case_root/target/etc/systemd/system/pve-management-ready.service"
   test -f "$case_root/target/etc/systemd/system/pve-cluster.service.d/10-pve-mbp-hosts-sync.conf"
+  cmp "$case_root/cdrom/t2/firmware/brcm/nested/test.fw" \
+    "$case_root/target/lib/firmware/brcm/nested/test.fw"
+  cmp "$case_root/cdrom/t2/firmware/rtl_nic/rtl8156b-2.fw" \
+    "$case_root/target/lib/firmware/rtl_nic/rtl8156b-2.fw"
   grep -Fxq 'PermitRootLogin yes' "$case_root/target/etc/ssh/sshd_config.d/10-t2.conf"
   grep -Fq 'systemctl enable ssh.service first-boot-proxmox.service pve-management-ready.service' "$case_root/commands.log"
   grep -Fq 'apt-get install -y --no-install-recommends /tmp/t2-debs/*.deb' "$case_root/commands.log"

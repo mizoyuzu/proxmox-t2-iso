@@ -20,6 +20,8 @@ sh /cdrom/t2/scripts/t2-hardware-preflight.sh
 
 `SUMMARY: PASS: ...` となり、`FAIL` がないことを確認します。これは sysfs/proc、`lsblk`、`blkid -p`、`ip` を読むだけの検査です。**ディスクの初期化、パーティション作成、インストールは行いません。** WARN は Secure Boot 状態や任意機能などを示します。Secure Boot が有効ならセッションを中断し、macOS Recovery の Startup Security Utility で設定を見直します。
 
+RTL8156B Ethernet adapter を使う場合、installer initrd に `/lib/firmware/rtl_nic/rtl8156b-2.fw` が必要です。公開/CI ISO は firmware を含まないため、RTL8156B を使うローカル ISO では、再配布条件を確認した firmware を `FIRMWARE_DIR` の `rtl_nic/rtl8156b-2.fw` に置いてビルドしてください。firmware バイナリはリポジトリへ追加しません。
+
 レポートを残す場合は、別の USB ストレージを接続し、`lsblk -f` でデバイスを確認してから、そのパーティションをマウントします。以下の `/dev/sdX1` は実際に確認したデバイスへ置き換えてください。誤ったデバイスを選ばないでください。
 
 ```sh
@@ -59,7 +61,7 @@ dmesg | tail -n 100
 | Option 起動メニューに USB が出ない / GRUB が出ない | External Boot が禁止、Secure Boot 設定、USB 作成/接続不良 | macOS Recovery の Startup Security Utility、起動時 Option、別 USB ポート | Secure Boot 無効と外部起動許可を再確認し、USB を挿し直す。内蔵ディスクへインストールしない。 |
 | GRUB は出るが画面が暗い/表示されない | EFI framebuffer/表示モード、外部画面・バックライト初期化 | インストーラの `dmesg`、別画面/輝度キー、USB キーボードで `Alt+F2` | USB キーボードでシェルに入り診断する。画面が確認できるまでインストールを進めない。 |
 | 内蔵キーボード/トラックパッドが反応しない | `t2bce_core`/`t2bce_vhci` 未ロード、デバイス初期化失敗 | `lsmod | grep t2bce`、`grep -E 'Handlers=|Name=' /proc/bus/input/devices`、`dmesg | grep -iE 't2bce|apple|input'` | USB キーボード/マウスで操作し、`modprobe t2bce_core t2bce_vhci` を試して再検査する。モジュールエラーが続く場合は中断する。 |
-| USB-C 有線 NIC がない / carrier が 0 | アダプタ非対応、ケーブル/スイッチ/DHCP 側、ドライバ未ロード | `ip link`、`lsusb`、`readlink /sys/class/net/<IF>/device/driver`、`dmesg | grep -iE 'usb|ether|r815|network'` | アクティブな LAN ポートへ接続し直す。対応アダプタ/ドライバを確認し、IPv4 と default route が得られるまで初回起動へ進まない。 |
+| USB-C 有線 NIC がない / carrier が 0 | アダプタ非対応、ケーブル/スイッチ/DHCP 側、ドライバ未ロード、RTL8156B firmware 不足 | `ip link`、`lsusb`、`readlink /sys/class/net/<IF>/device/driver`、`test -r /lib/firmware/rtl_nic/rtl8156b-2.fw`、`dmesg | grep -iE 'usb|ether|r815|network|firmware'` | RTL8156B の場合は `rtl_nic/rtl8156b-2.fw` を含むローカル ISO で起動し直す。アクティブな LAN ポートへ接続し、IPv4 と default route が得られるまで初回起動へ進まない。 |
 | NVMe が見えない | NVMe コントローラ初期化、起動モード/カーネル問題 | `lsblk`、`ls /sys/class/nvme`、`lspci -nn`、`dmesg | grep -iE 'nvme|pcie'` | インストーラ起動をやり直して確認する。ディスクを作成/消去する操作はしない。引き続き見えない場合は中断する。 |
 | `blkid` が既存署名を報告する / LVM 予約が不明 | macOS/Ubuntu の既存領域、以前のインストール、誤ったディスク選択 | `lsblk -f`、`blkid -p <確認対象デバイス>`、自動/手動手順 | 対象とパーティションを特定できるまでインストールしない。macOS 領域を消去せず、手動手順を再確認する。 |
 | 初回起動がネットワーク待ちで失敗 | DHCP/DNS、NIC の link、vmbr0 の構成 | `ip -br addr`、`ip route`、`getent ahostsv4 enterprise.proxmox.com`、`journalctl -u first-boot-proxmox.service -b` | 有線リンクと DHCP/DNS を直し、ログを確認してからサービスを再実行する。 |
