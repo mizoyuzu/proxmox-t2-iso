@@ -243,12 +243,12 @@ if [ -f "$CDROM/t2/ssh/authorized_keys" ]; then
 else
   log 'No optional SSH key supplied; use the root password entered in the installer.'
 fi
-if [ -d "$CDROM/t2/firmware/brcm" ]; then
-  mkdir -p "$TARGET/lib/firmware/brcm"
-  cp -a "$CDROM/t2/firmware/brcm/." "$TARGET/lib/firmware/brcm/"
-  log 'Optional Broadcom firmware copied.'
+if [ -d "$CDROM/t2/firmware" ]; then
+  mkdir -p "$TARGET/lib/firmware"
+  cp -a "$CDROM/t2/firmware/." "$TARGET/lib/firmware/"
+  log 'Optional firmware tree copied, preserving its subdirectories.'
 else
-  log 'No optional Broadcom firmware supplied.'
+  log 'No optional firmware supplied.'
 fi
 
 "$IN_TARGET" systemctl enable ssh.service first-boot-proxmox.service pve-management-ready.service

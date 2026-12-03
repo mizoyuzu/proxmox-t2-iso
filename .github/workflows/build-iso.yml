@@ -117,7 +117,7 @@ jobs:
       - name: Firmware policy
         run: |
           set -euo pipefail
-          note='Firmware is omitted: set FIRMWARE_DIR for a private/local build; public repository and ISO builds do not include Apple firmware.'
+          note='Firmware is omitted from the installer initrd and ISO payload: set FIRMWARE_DIR only for a private/local build; public repository and CI ISO builds do not include Apple/Realtek firmware.'
           echo "NOTE: $note"
           echo "NOTE: $note" >> "$GITHUB_STEP_SUMMARY"
 
